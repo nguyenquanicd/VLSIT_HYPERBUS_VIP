@@ -40,5 +40,7 @@
   "advanced_modes": "Read-only multi-address delay calibration",
   "combinations": "Non-destructive training without a known pattern",
   "peer_features": "Mapped linear, wrapped and hybrid HyperBus responses",
-  "peer_constraints": "This sparse storage is stimulus only. Configure latency and strobe skew for the connected part."
+  "peer_constraints": "This sparse storage is stimulus only. Configure latency and strobe skew for the connected part.",
+  "decoder": "HyperBus CA, latency and DDR reconstruction",
+  "decoder_config": "Set monitor_latency to the memory latency in CK cycles. Resolve CK, RWDS and data at the sampling clock."
 }

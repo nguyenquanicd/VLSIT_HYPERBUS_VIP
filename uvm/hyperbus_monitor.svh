@@ -1,15 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+// New object per observation. No dependency on the driver or sequence item.
+class hyperbus_transfer extends uvm_sequence_item;
+  time started,finished;
+  bit aborted_by_reset,malformed;
+  longint unsigned start_cycle;
+  logic [31:0] words[$];
+  logic [47:0] ca;
+  logic [31:0] address;
+  logic write_en;
+  logic register_space;
+  logic linear;
+  logic extra_latency;
+  logic [1:0] masks[$];
+  string reason;
+  `uvm_object_utils(hyperbus_transfer)
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_transfer source;
+    if(!$cast(source,rhs) || source==null) begin
+      `uvm_fatal("COPY","Unexpected transaction type")
+      return;
+    end
+    super.do_copy(rhs);
+    started=source.started;
+    finished=source.finished;
+    aborted_by_reset=source.aborted_by_reset;
+    malformed=source.malformed;
+    start_cycle=source.start_cycle;
+    words=source.words;
+    ca=source.ca;
+    address=source.address;
+    write_en=source.write_en;
+    register_space=source.register_space;
+    linear=source.linear;
+    extra_latency=source.extra_latency;
+    masks=source.masks;
+    reason=source.reason;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_transfer other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(words!==other.words) return 0;
+    if(ca!==other.ca) return 0;
+    if(address!==other.address) return 0;
+    if(write_en!==other.write_en) return 0;
+    if(register_space!==other.register_space) return 0;
+    if(linear!==other.linear) return 0;
+    if(extra_latency!==other.extra_latency) return 0;
+    if(masks!==other.masks) return 0;
+    return 1;
+  endfunction
+  virtual function string convert2string();
+    string text; text="hyperbus_transfer";
+    text={text,$sformatf(" started=%0h",started)};
+    text={text,$sformatf(" finished=%0h",finished)};
+    text={text,$sformatf(" aborted_by_reset=%0h",aborted_by_reset)};
+    text={text,$sformatf(" malformed=%0h",malformed)};
+    text={text,$sformatf(" start_cycle=%0h",start_cycle)};
+    foreach(words[i]) text={text,$sformatf(" words[%0d]=%0h",i,words[i])};
+    text={text,$sformatf(" ca=%0h",ca)};
+    text={text,$sformatf(" address=%0h",address)};
+    text={text,$sformatf(" write_en=%0h",write_en)};
+    text={text,$sformatf(" register_space=%0h",register_space)};
+    text={text,$sformatf(" linear=%0h",linear)};
+    text={text,$sformatf(" extra_latency=%0h",extra_latency)};
+    foreach(masks[i]) text={text,$sformatf(" masks[%0d]=%0h",i,masks[i])};
+    text={text," ",reason};
+    return text;
+  endfunction
+  virtual function void do_record(uvm_recorder recorder);
+    super.do_record(recorder);
+    recorder.record_field("started",started,$bits(started),UVM_HEX);
+    recorder.record_field("finished",finished,$bits(finished),UVM_HEX);
+    recorder.record_field("aborted_by_reset",aborted_by_reset,$bits(aborted_by_reset),UVM_HEX);
+    recorder.record_field("malformed",malformed,$bits(malformed),UVM_HEX);
+    recorder.record_field("start_cycle",start_cycle,$bits(start_cycle),UVM_HEX);
+    foreach(words[i]) recorder.record_field($sformatf("words[%0d]",i),words[i],$bits(words[i]),UVM_HEX);
+    recorder.record_field("ca",ca,$bits(ca),UVM_HEX);
+    recorder.record_field("address",address,$bits(address),UVM_HEX);
+    recorder.record_field("write_en",write_en,$bits(write_en),UVM_HEX);
+    recorder.record_field("register_space",register_space,$bits(register_space),UVM_HEX);
+    recorder.record_field("linear",linear,$bits(linear),UVM_HEX);
+    recorder.record_field("extra_latency",extra_latency,$bits(extra_latency),UVM_HEX);
+    foreach(masks[i]) recorder.record_field($sformatf("masks[%0d]",i),masks[i],$bits(masks[i]),UVM_HEX);
+    recorder.record_string("reason",reason);
+  endfunction
+  function new(string name="hyperbus_transfer");
+    super.new(name); started=$time;
+  endfunction
+endclass
+
 class hyperbus_monitor extends uvm_monitor;
   `uvm_component_utils(hyperbus_monitor)
   hyperbus_cfg cfg;
   uvm_analysis_port #(hyperbus_sample) samples;
+  typedef hyperbus_transfer transfer_t;
+  uvm_analysis_port #(transfer_t) transfers;
+  uvm_analysis_port #(int unsigned) outstanding_ap;
+  bit in_reset=1;
+  int unsigned outstanding;
+  longint unsigned cycle_count;
+  protected transfer_t active_items[$];
+  protected uvm_phase current_phase;
+  function transfer_t begin_transfer(string label);
+    transfer_t item;
+    item=transfer_t::type_id::create(label);
+    item.start_cycle=cycle_count;
+    if(!outstanding) current_phase.raise_objection(this,"receiving");
+    active_items.push_back(item);
+    outstanding=active_items.size(); outstanding_ap.write(outstanding);
+    return item;
+  endfunction
+  virtual function void post_observe(transfer_t item);
+  endfunction
+  function void publish(transfer_t item);
+    int index;
+    index=-1;
+    foreach(active_items[j]) if(active_items[j]==item) begin index=j; break; end
+    if(index<0) return;
+    active_items.delete(index);
+    item.finished=$time; outstanding=active_items.size();
+    if(item.aborted_by_reset) item.reason="reset";
+    else if(item.malformed && !item.reason.len()) item.reason="framing";
+    post_observe(item);
+    if(cfg.trace_en) `uvm_info("OBSERVED",item.convert2string(),UVM_MEDIUM)
+    if(cfg.en_monitor_ap) transfers.write(item);
+    outstanding_ap.write(outstanding);
+    if(!outstanding) current_phase.drop_objection(this,"received");
+  endfunction
+  function void terminate_partial(bit reset,string reason="framing");
+    while(active_items.size()) begin
+      transfer_t partial;
+      partial=active_items[0]; partial.aborted_by_reset=reset; partial.malformed=!reset; partial.reason=reason;
+      publish(partial);
+    end
+    flush_decoder();
+  endfunction
   function new(string name,uvm_component parent);
-    super.new(name,parent); samples=new("samples",this);
+    super.new(name,parent); transfers=new("transfers",this);
+    outstanding_ap=new("outstanding_ap",this); samples=new("samples",this);
   endfunction
   task run_phase(uvm_phase phase);
     hyperbus_sample pkt;
+    current_phase=phase;
+    if(cfg.drain_time_ns) phase.phase_done.set_drain_time(this,cfg.drain_time_ns*1ns);
+    flush_decoder();
     forever begin
       @(cfg.vif.mon);
-      if(cfg.vif.mon.rst_n!==1) continue;
+      cycle_count++;
+      if(cfg.vif.mon.rst_n!==1) begin
+        if(!in_reset) terminate_partial(1);
+        in_reset=1; continue;
+      end
+      in_reset=0;
+      if(cfg.decode_limit && active_items.size() &&
+         cycle_count-active_items[0].start_cycle>=cfg.decode_limit)
+        terminate_partial(0,"timeout");
       pkt=hyperbus_sample::type_id::create("pkt");
       pkt.stamp=$time;
       pkt.cs_n=cfg.vif.mon.cs_n;
@@ -20,7 +165,58 @@ class hyperbus_monitor extends uvm_monitor;
       pkt.rwds_oe=cfg.vif.mon.rwds_oe;
       pkt.dq_in=cfg.vif.mon.dq_in;
       pkt.rwds_in=cfg.vif.mon.rwds_in;
+      decode_step(pkt);
       samples.write(pkt);
     end
   endtask
+
+  transfer_t frame;
+  logic old_ck,old_rwds;
+  int edges,payload_bytes,skip;
+  logic [7:0] first_byte;
+  logic first_mask;
+  function void flush_decoder();
+    frame=null; old_ck=0; old_rwds=0;
+  endfunction
+
+  function void decode_step(hyperbus_sample p);
+
+    bit clock_edge,strobe,valid;
+    logic [7:0] value;
+    clock_edge=old_ck!==p.ck; old_ck=p.ck;
+    strobe=!$isunknown({old_rwds,p.rwds_in}) && old_rwds!=p.rwds_in;
+    old_rwds=p.rwds_in;
+    if(p.cs_n!==0) begin
+      if(frame!=null) begin
+        frame.malformed=edges<6 || payload_bytes%2 || p.cs_n!==1;
+        publish(frame); frame=null;
+      end
+      return;
+    end
+    if(frame==null) begin
+      frame=begin_transfer("access"); edges=0; payload_bytes=0; skip=0;
+    end
+    if(edges<6) begin
+      if(!clock_edge) return;
+      frame.ca[40-8*edges+:8]=p.dq_out; edges++;
+      if(edges==2) frame.extra_latency=p.rwds_in;
+      if(edges==6) begin
+        frame.write_en=!frame.ca[47]; frame.register_space=frame.ca[46];
+        frame.linear=frame.ca[45]; frame.address={frame.ca[44:16],frame.ca[2:0]};
+        if(!(frame.register_space && frame.write_en))
+          skip=2*(int'(cfg.monitor_latency)*(frame.extra_latency===1?2:1)-3);
+      end
+      return;
+    end
+    if(skip>0) begin if(clock_edge) skip--; return; end
+    valid=frame.write_en?clock_edge && p.dq_oe:strobe;
+    if(!valid) return;
+    value=frame.write_en?p.dq_out:p.dq_in;
+    if(payload_bytes%2==0) begin first_byte=value; first_mask=p.rwds_out; end
+    else begin
+      frame.words.push_back({first_byte,value});
+      frame.masks.push_back(frame.write_en && !frame.register_space?{first_mask,p.rwds_out}:0);
+    end
+    payload_bytes++;
+  endfunction
 endclass
