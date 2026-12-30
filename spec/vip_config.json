@@ -1,0 +1,29 @@
+{
+  "id": "011",
+  "tag": "hyperbus",
+  "protocol": "HyperBus",
+  "scope": "DDR 48-bit raw CA transfer and two byte write with caller-selected full latency cycles",
+  "deferred": "Read capture, RWDS adaptive latency, register writes and timing calibration",
+  "outputs": {
+    "cs_n": 1,
+    "ck": 1,
+    "dq_out": 8,
+    "dq_oe": 1,
+    "rwds_out": 1,
+    "rwds_oe": 1
+  },
+  "inputs": {
+    "dq_in": 8,
+    "rwds_in": 1
+  },
+  "request": {
+    "ca": 48,
+    "data": 16,
+    "mask": 2,
+    "latency": 6
+  },
+  "qualification": "NOT_RUN",
+  "approved_gates": [],
+  "schema": "vlsit_preview/1",
+  "status": "UNQUALIFIED"
+}
