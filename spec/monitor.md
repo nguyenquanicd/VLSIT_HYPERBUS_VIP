@@ -33,3 +33,8 @@ See [target behavior](peer_modes.md), [combined transfers](combinations.md), [ad
 ## Status
 
 Design reference — Infineon HyperBus specification. Runtime qualification is NOT_RUN. Stimulus policies cannot serve as independent RTL DUTs.
+
+
+## Command and byte-pair framing
+
+The monitor flags missing command drive, unknown CA bytes, empty payloads, incomplete byte pairs, register writes of unexpected length and unknown memory write masks. Masked payload data remains available for analysis.

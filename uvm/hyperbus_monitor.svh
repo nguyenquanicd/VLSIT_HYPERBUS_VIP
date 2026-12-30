@@ -190,7 +190,8 @@ class hyperbus_monitor extends uvm_monitor;
     old_rwds=p.rwds_in;
     if(p.cs_n!==0) begin
       if(frame!=null) begin
-        frame.malformed=edges<6 || payload_bytes%2 || p.cs_n!==1;
+        frame.malformed|=edges<6 || !payload_bytes || payload_bytes%2 || p.cs_n!==1 ||
+          (frame.register_space && frame.write_en && payload_bytes!=2);
         publish(frame); frame=null;
       end
       return;
@@ -200,6 +201,9 @@ class hyperbus_monitor extends uvm_monitor;
     end
     if(edges<6) begin
       if(!clock_edge) return;
+      if($isunknown(p.dq_out) || p.dq_oe!==1) begin
+        frame.malformed=1; frame.reason="invalid CA drive";
+      end
       frame.ca[40-8*edges+:8]=p.dq_out; edges++;
       if(edges==2) frame.extra_latency=p.rwds_in;
       if(edges==6) begin
@@ -213,6 +217,9 @@ class hyperbus_monitor extends uvm_monitor;
     if(skip>0) begin if(clock_edge) skip--; return; end
     valid=frame.write_en?clock_edge && p.dq_oe:strobe;
     if(!valid) return;
+    if(frame.write_en && !frame.register_space && $isunknown(p.rwds_out)) begin
+      frame.malformed=1; frame.reason="unknown write mask";
+    end
     value=frame.write_en?p.dq_out:p.dq_in;
     if(payload_bytes%2==0) begin first_byte=value; first_mask=p.rwds_out; end
     else begin
