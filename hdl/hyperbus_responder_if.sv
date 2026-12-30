@@ -60,6 +60,11 @@ interface hyperbus_responder_if  (
   bit mapped=0,hybrid=0;
   int unsigned wrap_words=16;
   int unsigned max_ck=0;
+  int unsigned boundary_words;
+  function automatic bit crosses_region(input longint unsigned base,addr);
+    if(!boundary_words) return 0;
+    return base/boundary_words!=addr/boundary_words;
+  endfunction
   time max_cs=0;
   logic [15:0] mem_words[bit[31:0]],reg_words[bit[31:0]];
   logic [15:0] fill_value='1;
@@ -163,7 +168,11 @@ interface hyperbus_responder_if  (
           forever begin
             logic [15:0] v;
             logic [1:0] m;
-            @(ck); half_word=1; v[15:8]=dq_in; m[1]=rwds_in;
+            @(ck);
+            if(!ca[46] && crosses_region(q.address,address_at(q,q.data.size()))) begin
+              q.code[8]=1; wait(1'b0);
+            end
+            half_word=1; v[15:8]=dq_in; m[1]=rwds_in;
             @(ck); half_word=0; v[7:0]=dq_in; m[0]=rwds_in;
             if(ca[46]) m=0;
             else if($isunknown(m)) q.code[3]=1;
@@ -185,7 +194,14 @@ interface hyperbus_responder_if  (
             logic [15:0] word_value;
             bit [31:0] addr;
             addr=address_at(q,q.data.size());
-            if(hyperram64 && !ca[46] && addr>='h400000) begin q.code[5]=1; wait(1'b0); end
+            // Wait for a real data edge before flagging a speculative
+            // next word. CS may rise immediately after the last legal word.
+            if(!ca[46] && crosses_region(q.address,addr)) begin
+              @(ck); q.code[8]=1; wait(1'b0);
+            end
+            if(hyperram64 && !ca[46] && addr>='h400000) begin
+              @(ck); q.code[5]=1; wait(1'b0);
+            end
             if(mapped) word_value=mapped_value(ca[46],addr);
             else word_value=r.data[q.data.size()][15:0];
             for(int j=1;j>=0;j--) begin

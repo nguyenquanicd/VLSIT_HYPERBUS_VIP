@@ -28,3 +28,7 @@ See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred
 ## Byte-addressed transfers
 
 See [bounded bursts, effective addresses and RWDS masks](byte_burst.md).
+
+## Memory regions and latency
+
+See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.

@@ -5,7 +5,7 @@ Use byte_burst directly or hyperbus_byte_burst_seq for memory space. Set rd for 
 ## Address and timing settings
 
 * burst_mode 0 selects linear, 1 wrapped and 2 hybrid. Wrapped and hybrid modes require wrap_words of 8, 16, 32 or 64. Match the part's configured burst behavior. For the mapped responder set hybrid and wrap_words accordingly.
-* max_ck bounds full clock cycles under each CS. Zero disables splitting. Reserve twice latency for command and initial latency, including possible refresh. Each additional cycle carries one word. A positive limit must allow at least one word. The limit counts CK cycles. Include setup, final sampling and hold in the device's elapsed CS-low timing budget.
+* max_ck bounds full clock cycles under each CS. Zero disables clock-budget splitting. By default reserve twice latency for command and initial latency, including possible refresh. Each additional cycle carries one word. A positive limit must allow at least one word. The limit counts CK cycles. Include setup, final sampling and hold in the device's elapsed CS-low timing budget.
 * The first command uses the selected burst type. Subsequent commands use linear runs split at address discontinuities so restarting CS cannot restart a hybrid wrap. recovery_ticks adds reference cycles between commands. The source retains its existing global or per-lane sampling delays.
 * effective contains the word addresses of finished segments. chunks gives each segment length in words. completed counts requested bytes including disabled write positions. Status 1 rejects invalid input, 3 reports missing read strobes. An interrupted segment can have external side effects. The UVM watchdog covers the complete sequence.
 
@@ -42,3 +42,7 @@ Runtime qualification is pending.
 ## HyperRAM register profile
 
 See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst settings, CS duration and deep power down.
+
+## Memory regions and latency
+
+See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.

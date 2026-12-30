@@ -304,6 +304,12 @@ class hyperbus_monitor extends uvm_monitor;
       else frame.effective.push_back(origin+(frame.address%wrap+index)%wrap);
       if(cfg.monitor_hyperram64 && !frame.register_space &&
          frame.effective[$]>='h400000) frame.malformed=1;
+      if(!frame.register_space && cfg.monitor_boundary_words!=0) begin
+        if(frame.address/cfg.monitor_boundary_words !=
+           frame.effective[$]/cfg.monitor_boundary_words) begin
+          frame.malformed=1; frame.reason="memory region crossed under CS";
+        end
+      end
       frame.words.push_back({first_byte,value});
       frame.masks.push_back(frame.write_en && !frame.register_space?{first_mask,p.rwds_out}:0);
     end

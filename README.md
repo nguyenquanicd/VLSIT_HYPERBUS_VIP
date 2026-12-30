@@ -80,3 +80,7 @@ See [bounded bursts, effective addresses and RWDS masks](spec/byte_burst.md).
 ## HyperRAM register profile
 
 See [single-die HyperRAM](spec/hyperram64.md) for register-driven latency, burst settings, CS duration and deep power down.
+
+## Memory regions and latency
+
+See [segment planning](spec/region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.

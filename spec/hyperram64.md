@@ -43,3 +43,7 @@ hyperbus_configured_burst_seq uses byte offsets. Set p_linear for a linear CA or
 Clear CR0 bit 15 to enter deep power down. The responder discards sparse memory and returns unknown data on unwritten lanes after wakeup. The first qualifying CS pulse is a dummy access. hyperbus_hyperram_wake_seq waits 10 us for entry, asserts CS for at least 200 ns without clocking data and waits 150 us for recovery. Set the UVM watchdog above the entire wait. The responder marks the wake pulse with code bit 6 and ignored early accesses with bit 7. Wake restores reset register values. Hardware reset during sleep also restores the defaults. Allow the recovery interval before the next access.
 
 Register and configured burst status 1 indicates invalid input or an unavailable profile state. Register status 2 reports an unknown or invalid returned word. Missing read strobes return 3. Inspect the UVM completion field for driver reset or watchdog interruption. Runtime qualification remains pending.
+
+## Memory regions and latency
+
+See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.

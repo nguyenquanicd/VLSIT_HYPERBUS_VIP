@@ -508,3 +508,97 @@ class hyperbus_configured_burst_cmd extends hyperbus_service_item;
   endtask
 endclass
 typedef hyperbus_service_seq #(hyperbus_configured_burst_cmd) hyperbus_configured_burst_seq;
+
+
+class hyperbus_planned_burst_cmd extends hyperbus_service_item;
+  `uvm_object_utils(hyperbus_planned_burst_cmd)
+  bit p_rd; // input
+  bit [32:0] p_start_byte; // input
+  int unsigned p_burst_mode; // input
+  int unsigned p_wrap_words; // input
+  int unsigned p_latency; // input
+  bit p_variable_latency; // input
+  int unsigned p_max_ck; // input
+  int unsigned p_recovery_ticks; // input
+  bit p_high_byte_first; // input
+  bit p_adapt; // input
+  int unsigned p_region_words; // input
+  logic [7:0] p_bytes[$]; // inout
+  bit p_enables[$]; // input
+  bit [31:0] p_effective[$]; // output
+  int unsigned p_chunks[$]; // output
+  int unsigned p_initial_cycles[$]; // output
+  int unsigned p_completed; // output
+  int unsigned p_status; // output
+  function new(string name="hyperbus_planned_burst_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_planned_burst_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_rd=src.p_rd;
+    p_start_byte=src.p_start_byte;
+    p_burst_mode=src.p_burst_mode;
+    p_wrap_words=src.p_wrap_words;
+    p_latency=src.p_latency;
+    p_variable_latency=src.p_variable_latency;
+    p_max_ck=src.p_max_ck;
+    p_recovery_ticks=src.p_recovery_ticks;
+    p_high_byte_first=src.p_high_byte_first;
+    p_adapt=src.p_adapt;
+    p_region_words=src.p_region_words;
+    p_bytes=src.p_bytes;
+    p_enables=src.p_enables;
+    p_effective=src.p_effective;
+    p_chunks=src.p_chunks;
+    p_initial_cycles=src.p_initial_cycles;
+    p_completed=src.p_completed;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_planned_burst_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_rd!==other.p_rd) return 0;
+    if(p_start_byte!==other.p_start_byte) return 0;
+    if(p_burst_mode!==other.p_burst_mode) return 0;
+    if(p_wrap_words!==other.p_wrap_words) return 0;
+    if(p_latency!==other.p_latency) return 0;
+    if(p_variable_latency!==other.p_variable_latency) return 0;
+    if(p_max_ck!==other.p_max_ck) return 0;
+    if(p_recovery_ticks!==other.p_recovery_ticks) return 0;
+    if(p_high_byte_first!==other.p_high_byte_first) return 0;
+    if(p_adapt!==other.p_adapt) return 0;
+    if(p_region_words!==other.p_region_words) return 0;
+    if(p_bytes!==other.p_bytes) return 0;
+    if(p_enables!==other.p_enables) return 0;
+    if(p_effective!==other.p_effective) return 0;
+    if(p_chunks!==other.p_chunks) return 0;
+    if(p_initial_cycles!==other.p_initial_cycles) return 0;
+    if(p_completed!==other.p_completed) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.planned_burst(p_rd,
+      p_start_byte,
+      p_burst_mode,
+      p_wrap_words,
+      p_latency,
+      p_variable_latency,
+      p_max_ck,
+      p_recovery_ticks,
+      p_high_byte_first,
+      p_adapt,
+      p_region_words,
+      p_bytes,
+      p_enables,
+      p_effective,
+      p_chunks,
+      p_initial_cycles,
+      p_completed,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_planned_burst_cmd) hyperbus_planned_burst_seq;

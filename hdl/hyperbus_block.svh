@@ -23,10 +23,24 @@ task automatic transfer_at(
   output logic [31:0] responses[$],
   output int unsigned status,input realtime delays[8]
 );
-  status=0; responses.delete();
+  int unsigned used,initial_ck;
+  transfer_segment(ca_hi,ca_lo,latency,variable_latency,words,masks,responses,
+                   status,delays,0,0,used,initial_ck);
+endtask
+
+task automatic transfer_segment(
+  input int unsigned ca_hi, ca_lo, latency, variable_latency,
+  inout logic [31:0] words[$],
+  input logic [31:0] masks[$],
+  output logic [31:0] responses[$],
+  output int unsigned status,input realtime delays[8],
+  input bit adapt,input int unsigned max_ck,output int unsigned used,initial_ck
+);
+  status=0; responses.delete(); used=0; initial_ck=0;
   begin : execute_block
   bit [47:0] cmd;
   bit extra;
+  logic latency_sample;
   int cycles;
   int received;
   cmd={ca_hi[15:0],ca_lo};
@@ -35,14 +49,26 @@ task automatic transfer_at(
   cs_n=0; dq_oe=1; rwds_oe=0; tick();
   for(int i=5;i>=0;i--) begin
     dq_out=cmd[i*8+:8]; tick(); ck=!ck; tick();
-    if(i==4) extra=rwds_in===1;
+    if(i==4) latency_sample=rwds_in;
   end
+  if(adapt && variable_latency && $isunknown(latency_sample)) begin
+    cs_n=1; dq_oe=0; rwds_oe=0; tick(); status=4; return;
+  end
+  extra=latency_sample===1;
   cycles=(cmd[46] && !cmd[47])?0:latency*((variable_latency && !extra)?1:2)-3;
+  initial_ck=cycles+3;
+  used=words.size();
+  if(adapt && max_ck) begin
+    if(max_ck<=initial_ck) begin
+      cs_n=1; dq_oe=0; rwds_oe=0; tick(); used=0; status=1; return;
+    end
+    if(used>max_ck-initial_ck) used=max_ck-initial_ck;
+  end
   dq_oe=0;
   repeat(cycles*2) begin tick(); ck=!ck; tick(); end
   if(!cmd[47]) begin
     dq_oe=1; rwds_oe=!cmd[46];
-    foreach(words[i]) for(int j=1;j>=0;j--) begin
+    for(int i=0;i<used;i++) for(int j=1;j>=0;j--) begin
       dq_out=words[i][8*j+:8]; rwds_out=masks.size()?masks[i][j]:0;
       tick(); ck=!ck; tick();
     end
@@ -54,7 +80,7 @@ task automatic transfer_at(
       bit finished;
       fork
         begin
-          repeat(words.size()) repeat(2) begin tick(); ck=!ck; tick(); end
+          repeat(used) repeat(2) begin tick(); ck=!ck; tick(); end
           // Keep CS active until the final sample, with bounded strobe loss.
           repeat(4) begin
             if(finished) break;
@@ -62,7 +88,7 @@ task automatic transfer_at(
           end
         end
         begin
-          foreach(words[i]) begin
+          for(int i=0;i<used;i++) begin
             words[i]=0;
             for(int j=1;j>=0;j--) begin
               logic [7:0] octet;
@@ -87,7 +113,7 @@ task automatic transfer_at(
       join_any
       disable fork;
     end join
-    if(received!=words.size()) status=3;
+    if(received!=used) status=3;
   end
   cs_n=1; dq_oe=0; rwds_oe=0; tick();
   end
@@ -366,17 +392,37 @@ function automatic longint unsigned span_word(input longint unsigned base,index,
   return base-base%wrap_words+(base%wrap_words+index)%wrap_words;
 endfunction
 
+// Defaults used by byte_burst and the CR0-derived configured_burst.
+bit adaptive_latency;
+int unsigned boundary_words;
+int unsigned last_initial_ck[$];
 task automatic byte_burst(input bit rd,input bit [32:0] start_byte,
     input int unsigned burst_mode,wrap_words,latency,input bit variable_latency,
     input int unsigned max_ck,recovery_ticks,input bit high_byte_first,
     inout logic [7:0] bytes[$],input bit enables[$],
     output bit [31:0] effective[$],output int unsigned chunks[$],
     output int unsigned completed,status);
+  planned_burst(rd,start_byte,burst_mode,wrap_words,latency,variable_latency,
+                max_ck,recovery_ticks,high_byte_first,adaptive_latency,boundary_words,
+                bytes,enables,effective,chunks,last_initial_ck,completed,status);
+endtask
+
+task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
+    input int unsigned burst_mode,wrap_words,latency,input bit variable_latency,
+    input int unsigned max_ck,recovery_ticks,input bit high_byte_first,
+    input bit adapt,input int unsigned region_words,
+    inout logic [7:0] bytes[$],input bit enables[$],
+    output bit [31:0] effective[$],output int unsigned chunks[$],initial_cycles[$],
+    output int unsigned completed,status);
   longint unsigned base,total;
+  realtime delays[8];
+  int unsigned used,initial_ck;
+
   int unsigned limit,index,offset,n,rc;
   logic [31:0] data_q[$],masks_q[$],responses[$];
   bit [47:0] ca;
-  status=1; completed=0; chunks.delete(); effective.delete();
+  status=1; completed=0; chunks.delete(); effective.delete(); initial_cycles.delete();
+  foreach(delays[k]) delays[k]=use_lane_delays?lane_delay_ns[k]:sample_delay_ns;
   if(!bytes.size() || burst_mode>2 || latency<3 || latency>32'h1fffffff ||
      (burst_mode && !(wrap_words inside {8,16,32,64})) ||
      (enables.size() && (rd || enables.size()!=bytes.size()))) return;
@@ -387,7 +433,9 @@ task automatic byte_burst(input bit rd,input bit [32:0] start_byte,
   offset=start_byte[0]; base=start_byte>>1;
   total=(64'(bytes.size())+offset+1)/2;
   if(span_word(base,total-1,burst_mode,wrap_words)>64'hffffffff) return;
-  limit=max_ck?max_ck-2*latency:total;
+  // Validate the worst case above, then prepare the largest possible
+  // segment. RWDS can shorten it before the first data edge.
+  limit=max_ck?max_ck-((adapt && variable_latency)?latency:2*latency):total;
   index=0;
   while(index<total) begin
     bit [31:0] first;
@@ -398,6 +446,19 @@ task automatic byte_burst(input bit rd,input bit [32:0] start_byte,
     linear=!burst_mode || index!=0;
     n=total-index;
     if(n>limit) n=limit;
+    if(region_words) begin
+      if(!burst_mode || index) begin
+        int unsigned room;
+        room=region_words-first%region_words;
+        if(n>room) n=room;
+      end else begin
+        for(int j=1;j<n;j++) begin
+          if(span_word(base,index+j,burst_mode,wrap_words)/region_words!=first/region_words) begin
+            n=j; break;
+          end
+        end
+      end
+    end
     if(index && burst_mode) begin
       for(int j=1;j<n;j++) begin
         if(span_word(base,index+j,burst_mode,wrap_words)!=64'(first)+j) begin
@@ -421,9 +482,10 @@ task automatic byte_burst(input bit rd,input bit [32:0] start_byte,
       end
       data_q.push_back(value); masks_q.push_back(mask);
     end
-    transfer_block(ca[47:32],ca[31:0],latency,variable_latency,
-                   data_q,masks_q,responses,rc);
+    transfer_segment(ca[47:32],ca[31:0],latency,variable_latency,
+                     data_q,masks_q,responses,rc,delays,adapt,max_ck,used,initial_ck);
     if(rc) begin status=rc; return; end
+    n=used; initial_cycles.push_back(initial_ck);
     chunks.push_back(n);
     for(int j=0;j<n;j++) begin
       effective.push_back(span_word(base,index+j,burst_mode,wrap_words));
