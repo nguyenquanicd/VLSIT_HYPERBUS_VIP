@@ -1,4 +1,4 @@
-module hyperbus_checker(
+interface hyperbus_checker(
   input logic clk,
   input logic rst_n,
   input logic cs_n,
@@ -15,4 +15,4 @@ module hyperbus_checker(
     !cs_n && dq_oe |-> !$isunknown(dq_out)) else $error(hyperbus_chk_pkg::CHECK_ID);
   c_hyperbus_activity: cover property (@(posedge clk) disable iff (rst_n!==1'b1)
     !cs_n && $changed(ck));
-endmodule
+endinterface
