@@ -76,3 +76,7 @@ See [per-DQ window selection, timing and readback](spec/lane_training.md).
 ## Byte-addressed transfers
 
 See [bounded bursts, effective addresses and RWDS masks](spec/byte_burst.md).
+
+## HyperRAM register profile
+
+See [single-die HyperRAM](spec/hyperram64.md) for register-driven latency, burst settings, CS duration and deep power down.

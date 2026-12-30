@@ -117,6 +117,10 @@ class hyperbus_monitor extends uvm_monitor;
     outstanding=active_items.size(); outstanding_ap.write(outstanding);
     return item;
   endfunction
+  logic [15:0] observed_cr0=hyperram64_pkg::RESET_CR0;
+  logic [15:0] observed_cr1=hyperram64_pkg::RESET_CR1;
+  bit wake_low;
+  realtime sleep_entry,wake_start,wake_ready;
   virtual function void post_observe(transfer_t item);
   endfunction
   function void publish(transfer_t item);
@@ -157,7 +161,11 @@ class hyperbus_monitor extends uvm_monitor;
       @(cfg.vif.mon);
       cycle_count++;
       if(cfg.vif.mon.rst_n!==1) begin
-        if(!in_reset) terminate_partial(1);
+        if(!in_reset) begin
+          terminate_partial(1);
+          if(!observed_cr0[15] || $realtime<wake_ready) wake_ready=$realtime+150us;
+          reset_registers();
+        end
         in_reset=1; continue;
       end
       in_reset=0;
@@ -181,6 +189,27 @@ class hyperbus_monitor extends uvm_monitor;
 
   transfer_t frame;
   logic old_ck,old_rwds;
+  function void reset_registers();
+    observed_cr0=hyperram64_pkg::RESET_CR0;
+    observed_cr1=hyperram64_pkg::RESET_CR1;
+    wake_low=0;
+  endfunction
+  function void observe_register();
+    if(frame.malformed || !frame.register_space) return;
+    if(frame.write_en) begin
+      if(!frame.linear || !hyperram64_pkg::valid_write(frame.address,frame.words[0][15:0])) begin
+        frame.malformed=1; frame.reason="invalid register write"; return;
+      end
+      if(frame.address==hyperram64_pkg::CR0) begin
+        observed_cr0=frame.words[0][15:0];
+        if(!observed_cr0[15]) sleep_entry=$realtime;
+      end else observed_cr1=frame.words[0][15:0];
+    end else begin
+      foreach(frame.words[i]) if(frame.words[i]!==frame.words[0]) begin
+        frame.malformed=1; frame.reason="register changed during read";
+      end
+    end
+  endfunction
   int edges,payload_bytes,skip;
   logic [7:0] first_byte;
   logic first_mask;
@@ -195,16 +224,33 @@ class hyperbus_monitor extends uvm_monitor;
     clock_edge=old_ck!==p.ck; old_ck=p.ck;
     strobe=!$isunknown({old_rwds,p.rwds_in}) && old_rwds!=p.rwds_in;
     old_rwds=p.rwds_in;
+    if(cfg.monitor_hyperram64 && !observed_cr0[15]) begin
+      if(p.cs_n===0 && !wake_low) begin wake_low=1; wake_start=$realtime; end
+      if(p.cs_n===1 && wake_low) begin
+        wake_low=0;
+        if(wake_start-sleep_entry>=10us && $realtime-wake_start>=200ns) begin
+          reset_registers(); wake_ready=$realtime+150us;
+        end
+      end
+      return;
+    end
     if(p.cs_n!==0) begin
       if(frame!=null) begin
         frame.malformed|=edges<6 || !payload_bytes || payload_bytes%2 || p.cs_n!==1 ||
           (frame.register_space && frame.write_en && payload_bytes!=2);
+        if(cfg.monitor_max_cs && $time-frame.started>cfg.monitor_max_cs) begin
+          frame.malformed=1; frame.reason="CS low time exceeded";
+        end
+        if(cfg.monitor_hyperram64) observe_register();
         publish(frame); frame=null;
       end
       return;
     end
     if(frame==null) begin
       frame=begin_transfer("access"); edges=0; payload_bytes=0; skip=0;
+      if(cfg.monitor_hyperram64 && $realtime<wake_ready) begin
+        frame.malformed=1; frame.reason="wake recovery";
+      end
     end
     if(clock_edge) begin
       frame.ck_edges++;
@@ -222,8 +268,16 @@ class hyperbus_monitor extends uvm_monitor;
       if(edges==6) begin
         frame.write_en=!frame.ca[47]; frame.register_space=frame.ca[46];
         frame.linear=frame.ca[45]; frame.address={frame.ca[44:16],frame.ca[2:0]};
-        if(!(frame.register_space && frame.write_en))
-          skip=2*(int'(cfg.monitor_latency)*(frame.extra_latency===1?2:1)-3);
+        if(cfg.monitor_hyperram64 && (frame.ca[15:3] ||
+           (frame.register_space && !(frame.address inside {0,1,'h800,'h801})) ||
+           (!frame.register_space && frame.address>='h400000))) frame.malformed=1;
+        if(!(frame.register_space && frame.write_en)) begin
+          int latency;
+          latency=cfg.monitor_hyperram64?hyperram64_pkg::latency_of(observed_cr0):cfg.monitor_latency;
+          if(cfg.monitor_hyperram64 && (observed_cr0[3] && frame.extra_latency!==1 ||
+             $isunknown(frame.extra_latency))) frame.malformed=1;
+          skip=2*(latency*(frame.extra_latency===1?2:1)-3);
+        end
       end
       return;
     end
@@ -238,13 +292,18 @@ class hyperbus_monitor extends uvm_monitor;
     else begin
       int unsigned index,wrap;
       logic [31:0] origin;
-      index=frame.words.size(); wrap=cfg.monitor_wrap_words;
+      index=frame.words.size();
+      wrap=cfg.monitor_hyperram64?hyperram64_pkg::wrap_of(observed_cr0):cfg.monitor_wrap_words;
       origin=frame.address-frame.address%wrap;
-      if(frame.linear || frame.register_space)
+      if(cfg.monitor_hyperram64 && frame.register_space)
+        frame.effective.push_back(frame.address);
+      else if(frame.linear || frame.register_space)
         frame.effective.push_back(frame.address+index);
-      else if(cfg.monitor_hybrid && index>=wrap)
+      else if((cfg.monitor_hyperram64?!observed_cr0[2]:cfg.monitor_hybrid) && index>=wrap)
         frame.effective.push_back(origin+index);
       else frame.effective.push_back(origin+(frame.address%wrap+index)%wrap);
+      if(cfg.monitor_hyperram64 && !frame.register_space &&
+         frame.effective[$]>='h400000) frame.malformed=1;
       frame.words.push_back({first_byte,value});
       frame.masks.push_back(frame.write_en && !frame.register_space?{first_mask,p.rwds_out}:0);
     end

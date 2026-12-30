@@ -65,7 +65,10 @@
     "hyperbus_train_consensus_seq",
     "hyperbus_chain_seq",
     "hyperbus_train_lanes_seq",
-    "hyperbus_byte_burst_seq"
+    "hyperbus_byte_burst_seq",
+    "hyperbus_hyperram_register_seq",
+    "hyperbus_hyperram_wake_seq",
+    "hyperbus_configured_burst_seq"
   ],
   "monitor_extension": "Command and byte-pair framing",
   "responder_api": "post_key",

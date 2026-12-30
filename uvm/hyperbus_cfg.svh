@@ -7,7 +7,8 @@ class hyperbus_cfg extends uvm_object;
   int unsigned drain_time_ns=0,decode_limit=200000;
   bit trace_en=0,en_monitor_ap=1,en_cov=1;
   int unsigned monitor_wrap_words=16,monitor_max_ck=0;
-  bit monitor_hybrid;
+  bit monitor_hybrid,monitor_hyperram64;
+  time monitor_max_cs=0;
   virtual function void validate();
     if(vif==null || !max_cycles || !(mode inside {UVM_ACTIVE,UVM_PASSIVE})
        || monitor_latency<3 || !(monitor_wrap_words inside {8,16,32,64}))

@@ -364,3 +364,147 @@ class hyperbus_byte_burst_cmd extends hyperbus_service_item;
   endtask
 endclass
 typedef hyperbus_service_seq #(hyperbus_byte_burst_cmd) hyperbus_byte_burst_seq;
+
+class hyperbus_hyperram_register_cmd extends hyperbus_service_item;
+  `uvm_object_utils(hyperbus_hyperram_register_cmd)
+  bit p_rd; // input
+  bit [31:0] p_word_addr; // input
+  logic [15:0] p_value; // input
+  int unsigned p_recovery_ticks; // input
+  logic [15:0] p_result; // output
+  int unsigned p_status; // output
+  function new(string name="hyperbus_hyperram_register_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_hyperram_register_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_rd=src.p_rd;
+    p_word_addr=src.p_word_addr;
+    p_value=src.p_value;
+    p_recovery_ticks=src.p_recovery_ticks;
+    p_result=src.p_result;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_hyperram_register_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_rd!==other.p_rd) return 0;
+    if(p_word_addr!==other.p_word_addr) return 0;
+    if(p_value!==other.p_value) return 0;
+    if(p_recovery_ticks!==other.p_recovery_ticks) return 0;
+    if(p_result!==other.p_result) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperram_register(p_rd,
+      p_word_addr,
+      p_value,
+      p_recovery_ticks,
+      p_result,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperram_register_cmd) hyperbus_hyperram_register_seq;
+
+class hyperbus_hyperram_wake_cmd extends hyperbus_service_item;
+  `uvm_object_utils(hyperbus_hyperram_wake_cmd)
+  int unsigned p_status; // output
+  function new(string name="hyperbus_hyperram_wake_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_hyperram_wake_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_hyperram_wake_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperram_wake(p_status);
+    status=p_status;
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperram_wake_cmd) hyperbus_hyperram_wake_seq;
+
+
+class hyperbus_configured_burst_cmd extends hyperbus_service_item;
+  `uvm_object_utils(hyperbus_configured_burst_cmd)
+  bit p_rd; // input
+  bit [32:0] p_start_byte; // input
+  bit p_linear; // input
+  int unsigned p_max_ck; // input
+  int unsigned p_recovery_ticks; // input
+  time p_max_cs; // input
+  bit p_high_byte_first; // input
+  logic [7:0] p_bytes[$]; // inout
+  bit p_enables[$]; // input
+  bit [31:0] p_effective[$]; // output
+  int unsigned p_chunks[$]; // output
+  int unsigned p_completed; // output
+  int unsigned p_status; // output
+  function new(string name="hyperbus_configured_burst_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_configured_burst_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_rd=src.p_rd;
+    p_start_byte=src.p_start_byte;
+    p_linear=src.p_linear;
+    p_max_ck=src.p_max_ck;
+    p_recovery_ticks=src.p_recovery_ticks;
+    p_max_cs=src.p_max_cs;
+    p_high_byte_first=src.p_high_byte_first;
+    p_bytes=src.p_bytes;
+    p_enables=src.p_enables;
+    p_effective=src.p_effective;
+    p_chunks=src.p_chunks;
+    p_completed=src.p_completed;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_configured_burst_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_rd!==other.p_rd) return 0;
+    if(p_start_byte!==other.p_start_byte) return 0;
+    if(p_linear!==other.p_linear) return 0;
+    if(p_max_ck!==other.p_max_ck) return 0;
+    if(p_recovery_ticks!==other.p_recovery_ticks) return 0;
+    if(p_max_cs!==other.p_max_cs) return 0;
+    if(p_high_byte_first!==other.p_high_byte_first) return 0;
+    if(p_bytes!==other.p_bytes) return 0;
+    if(p_enables!==other.p_enables) return 0;
+    if(p_effective!==other.p_effective) return 0;
+    if(p_chunks!==other.p_chunks) return 0;
+    if(p_completed!==other.p_completed) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.configured_burst(p_rd,
+      p_start_byte,
+      p_linear,
+      p_max_ck,
+      p_recovery_ticks,
+      p_max_cs,
+      p_high_byte_first,
+      p_bytes,
+      p_enables,
+      p_effective,
+      p_chunks,
+      p_completed,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_configured_burst_cmd) hyperbus_configured_burst_seq;

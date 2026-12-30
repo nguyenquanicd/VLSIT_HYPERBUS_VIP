@@ -441,3 +441,84 @@ task automatic byte_burst(input bit rd,input bit [32:0] start_byte,
   end
   status=0;
 endtask
+
+// Shadow only the device reached by this interface. A register read can
+// resynchronize the shadow after an external configuration change.
+logic [15:0] active_cr0=hyperram64_pkg::RESET_CR0;
+logic [15:0] active_cr1=hyperram64_pkg::RESET_CR1;
+always @(negedge rst_n) begin
+  active_cr0=hyperram64_pkg::RESET_CR0;
+  active_cr1=hyperram64_pkg::RESET_CR1;
+end
+
+task automatic hyperram_register(input bit rd,input bit [31:0] word_addr,
+    input logic [15:0] value,input int unsigned recovery_ticks,
+    output logic [15:0] result,output int unsigned status);
+  import hyperram64_pkg::*;
+  logic [31:0] words[$],masks[$],responses[$];
+  bit [47:0] ca;
+  result='x; status=1;
+  if(!active_cr0[15] || !(word_addr inside {ID0,ID1,CR0,CR1}) ||
+      (!rd && !valid_write(word_addr,value))) return;
+  words.push_back(rd?0:value);
+  ca=make_ca(rd,1,1,word_addr);
+  transfer_block(ca[47:32],ca[31:0],latency_of(active_cr0),!active_cr0[3],
+                 words,masks,responses,status);
+  if(status) return;
+  result=words[0][15:0];
+  if($isunknown(result) || (word_addr inside {CR0,CR1} && !valid_write(word_addr,result))) begin
+    status=2; return;
+  end
+  if(word_addr==CR0) active_cr0=result;
+  if(word_addr==CR1) active_cr1=result;
+  repeat(recovery_ticks) tick();
+endtask
+
+task automatic hyperram_wake(output int unsigned status);
+  status=1;
+  if(active_cr0[15] || rst_n!==1) return;
+  idle();
+  fork begin
+    fork
+      begin
+        #10us; tick(); cs_n=0;
+        #200ns; tick(); cs_n=1;
+        #150us; tick();
+        active_cr0=hyperram64_pkg::RESET_CR0;
+        active_cr1=hyperram64_pkg::RESET_CR1;
+        status=0;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(rst_n!==1) begin idle(); status=3; end
+endtask
+
+task automatic configured_burst(input bit rd,input bit [32:0] start_byte,
+    input bit linear,input int unsigned max_ck,recovery_ticks,input time max_cs,input bit high_byte_first,
+    inout logic [7:0] bytes[$],input bit enables[$],
+    output bit [31:0] effective[$],output int unsigned chunks[$],
+    output int unsigned completed,status);
+  int unsigned burst_mode,wrap;
+  longint unsigned count;
+  status=1; completed=0; effective.delete(); chunks.delete();
+  if(!active_cr0[15] || start_byte>=33'h800000 || !bytes.size()) return;
+  burst_mode=linear?0:(active_cr0[2]?1:2);
+  wrap=hyperram64_pkg::wrap_of(active_cr0);
+  count=(64'(bytes.size())+start_byte[0]+1)/2;
+  if(span_word(start_byte>>1,count-1,burst_mode,wrap)>=64'h400000) return;
+  if(max_cs) begin
+    realtime start_edge,period_ns,cycles;
+    // The CA and payload each use four reference ticks per CK.
+    // Reserve one setup tick and all four final read sampling ticks.
+    tick(); start_edge=$realtime; tick(); period_ns=$realtime-start_edge;
+    if(period_ns<=0 || rst_n!==1) return;
+    cycles=$floor((real'(max_cs)/period_ns-(rd?5.0:1.0))/4.0);
+    if(cycles<=2*hyperram64_pkg::latency_of(active_cr0)) return;
+    if(cycles<2147483647.0 && (!max_ck || cycles<max_ck)) max_ck=int'(cycles);
+  end
+  byte_burst(rd,start_byte,burst_mode,wrap,hyperram64_pkg::latency_of(active_cr0),
+             !active_cr0[3],max_ck,recovery_ticks,high_byte_first,
+             bytes,enables,effective,chunks,completed,status);
+endtask

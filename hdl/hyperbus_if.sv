@@ -1,4 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
+package hyperram64_pkg;
+  timeunit 1ns; timeprecision 1ps;
+  // Register word addresses in the existing HyperBus CA encoding.
+  localparam bit [31:0] ID0=0,ID1=1,CR0='h800,CR1='h801;
+  localparam bit [15:0] RESET_CR0=16'h8f1f,RESET_CR1=16'h0002;
+  function automatic int unsigned latency_of(input logic [15:0] value);
+    case(value[7:4])
+      0:return 5;
+      1:return 6;
+      14:return 3;
+      15:return 4;
+      default:return 0;
+    endcase
+  endfunction
+  function automatic int unsigned wrap_of(input logic [15:0] value);
+    case(value[1:0])
+      0:return 64;
+      1:return 32;
+      2:return 8;
+      default:return 16;
+    endcase
+  endfunction
+  function automatic bit valid_write(input bit [31:0] addr,input logic [15:0] value);
+    if($isunknown(value)) return 0;
+    case(addr)
+      CR0:return value[11:8]==4'hf && latency_of(value)!=0;
+      CR1:return !value[15:2];
+      default:return 0;
+    endcase
+  endfunction
+  function automatic realtime refresh_ns(input logic [15:0] value,input realtime nominal);
+    case(value[1:0])
+      0:return 2.0*nominal;
+      1:return 4.0*nominal;
+      2:return nominal;
+      default:return 1.5*nominal;
+    endcase
+  endfunction
+endpackage
+
 interface hyperbus_if(input logic clk, rst_n);
   timeunit 1ns; timeprecision 1ps;
   // Only the active agent calls idle and transfer. Wire inputs to external pins.

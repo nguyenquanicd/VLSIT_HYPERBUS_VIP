@@ -38,3 +38,7 @@ Set monitor_wrap_words and monitor_hybrid on hyperbus_cfg. Each decoded CS inter
 Mapped and scripted responder notices include count, ordered word addresses in side, complete words in data and the command plus latency cycles in delay_cycles. Supply one script per CS interval. Code bit 1 flags bad framing, bit 2 a clock overrun, bit 3 an unknown memory write mask and bit 4 additional clocks beyond the supplied read script. These diagnostics do not roll back writes. Use register space through the existing CA interface.
 
 Runtime qualification is pending.
+
+## HyperRAM register profile
+
+See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst settings, CS duration and deep power down.

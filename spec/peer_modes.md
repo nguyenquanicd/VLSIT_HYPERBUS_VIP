@@ -23,3 +23,7 @@ Design reference — Infineon HyperBus specification. Runtime qualification is N
 ## Byte-addressed transfers
 
 See [bounded bursts, effective addresses and RWDS masks](byte_burst.md).
+
+## HyperRAM register profile
+
+See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst settings, CS duration and deep power down.
