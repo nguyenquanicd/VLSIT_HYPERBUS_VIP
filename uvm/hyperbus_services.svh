@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+// Commands execute in the active driver under its reset and timeout policy.
+virtual class hyperbus_service_item extends hyperbus_item;
+  function new(string name="hyperbus_service_item");
+    super.new(name);
+    extended_mode=1;
+  endfunction
+  pure virtual task execute(virtual hyperbus_if bus);
+endclass
+
+class hyperbus_service_seq #(type CMD=hyperbus_item) extends uvm_sequence #(hyperbus_item);
+  typedef hyperbus_service_seq #(CMD) self_t;
+  `uvm_object_param_utils(self_t)
+  CMD command;
+  function new(string name="hyperbus_service_seq");
+    super.new(name);
+    command=CMD::type_id::create("command");
+  endfunction
+  virtual task body();
+    if(command==null) `uvm_fatal("SERVICE","Missing command")
+    start_item(command);
+    finish_item(command);
+  endtask
+endclass
+
+class hyperbus_train_read_cmd extends hyperbus_service_item;
+  `uvm_object_utils(hyperbus_train_read_cmd)
+  bit[31:0] p_address; // input
+  logic[15:0] p_known[$]; // input
+  int unsigned p_latency; // input
+  int unsigned p_taps; // input
+  int unsigned p_attempts; // input
+  int unsigned p_timeout_cycles; // input
+  realtime p_step_ns; // input
+  int p_selected; // output
+  function new(string name="hyperbus_train_read_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_train_read_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_address=src.p_address;
+    p_known=src.p_known;
+    p_latency=src.p_latency;
+    p_taps=src.p_taps;
+    p_attempts=src.p_attempts;
+    p_timeout_cycles=src.p_timeout_cycles;
+    p_step_ns=src.p_step_ns;
+    p_selected=src.p_selected;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_train_read_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_address!==other.p_address) return 0;
+    if(p_known!==other.p_known) return 0;
+    if(p_latency!==other.p_latency) return 0;
+    if(p_taps!==other.p_taps) return 0;
+    if(p_attempts!==other.p_attempts) return 0;
+    if(p_timeout_cycles!==other.p_timeout_cycles) return 0;
+    if(p_step_ns!==other.p_step_ns) return 0;
+    if(p_selected!==other.p_selected) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    if(!p_known.size() || !p_taps || !p_attempts) begin status=1; return; end
+    bus.train_read(p_address,
+      p_known,
+      p_latency,
+      p_taps,
+      p_attempts,
+      p_timeout_cycles,
+      p_step_ns,
+      p_selected);
+    if(p_selected<0) status=2;
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_train_read_cmd) hyperbus_train_read_seq;
+
+class hyperbus_train_rom_cmd extends hyperbus_service_item;
+  `uvm_object_utils(hyperbus_train_rom_cmd)
+  bit[31:0] p_addresses[$]; // input
+  logic[15:0] p_expected[$]; // input
+  int unsigned p_latency; // input
+  int unsigned p_taps; // input
+  int unsigned p_budget; // input
+  int p_selected; // output
+  function new(string name="hyperbus_train_rom_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_train_rom_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addresses=src.p_addresses;
+    p_expected=src.p_expected;
+    p_latency=src.p_latency;
+    p_taps=src.p_taps;
+    p_budget=src.p_budget;
+    p_selected=src.p_selected;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_train_rom_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_addresses!==other.p_addresses) return 0;
+    if(p_expected!==other.p_expected) return 0;
+    if(p_latency!==other.p_latency) return 0;
+    if(p_taps!==other.p_taps) return 0;
+    if(p_budget!==other.p_budget) return 0;
+    if(p_selected!==other.p_selected) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    if(!p_addresses.size() || p_addresses.size()!=p_expected.size() || !p_taps) begin status=1; return; end
+    bus.train_rom(p_addresses,
+      p_expected,
+      p_latency,
+      p_taps,
+      p_budget,
+      p_selected);
+    if(p_selected<0) status=2;
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_train_rom_cmd) hyperbus_train_rom_seq;
+
+class hyperbus_train_consensus_cmd extends hyperbus_service_item;
+  `uvm_object_utils(hyperbus_train_consensus_cmd)
+  bit[31:0] p_base; // input
+  int unsigned p_length; // input
+  int unsigned p_latency; // input
+  int unsigned p_taps; // input
+  int unsigned p_attempts; // input
+  int unsigned p_budget; // input
+  int p_selected; // output
+  logic[31:0] p_learned[$]; // output
+  function new(string name="hyperbus_train_consensus_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_train_consensus_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_base=src.p_base;
+    p_length=src.p_length;
+    p_latency=src.p_latency;
+    p_taps=src.p_taps;
+    p_attempts=src.p_attempts;
+    p_budget=src.p_budget;
+    p_selected=src.p_selected;
+    p_learned=src.p_learned;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_train_consensus_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_base!==other.p_base) return 0;
+    if(p_length!==other.p_length) return 0;
+    if(p_latency!==other.p_latency) return 0;
+    if(p_taps!==other.p_taps) return 0;
+    if(p_attempts!==other.p_attempts) return 0;
+    if(p_budget!==other.p_budget) return 0;
+    if(p_selected!==other.p_selected) return 0;
+    if(p_learned!==other.p_learned) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    if(!p_length || !p_attempts || !p_taps) begin status=1; return; end
+    bus.train_consensus(p_base,
+      p_length,
+      p_latency,
+      p_taps,
+      p_attempts,
+      p_budget,
+      p_selected,
+      p_learned);
+    if(p_selected<0) status=2;
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_train_consensus_cmd) hyperbus_train_consensus_seq;
+
+// Keep a dependent series on one sequencer. Results are independent copies.
+class hyperbus_chain_seq extends uvm_sequence #(hyperbus_item);
+  `uvm_object_utils(hyperbus_chain_seq)
+  hyperbus_item requests[$],results[$];
+  bit stop_on_error=1;
+  int first_error;
+  function new(string name="hyperbus_chain_seq");
+    super.new(name);
+  endfunction
+  virtual function void prepare_step(int unsigned index_in_chain,hyperbus_item q);
+  endfunction
+  virtual task body();
+    hyperbus_item q;
+    first_error=-1;
+    results.delete();
+    foreach(requests[i]) if(requests[i]==null) `uvm_fatal("CHAIN","Null request")
+    if(!requests.size()) return;
+    lock();
+    foreach(requests[i]) begin
+      if(!$cast(q,requests[i].clone()) || q==null)
+        `uvm_fatal("CHAIN","Clone failed")
+      prepare_step(i,q);
+      start_item(q);
+      finish_item(q);
+      results.push_back(q);
+      if(q.completion!=hyperbus_item::OK) begin
+        if(first_error<0) first_error=i;
+        if(stop_on_error || q.aborted) break;
+      end
+    end
+    unlock();
+  endtask
+endclass

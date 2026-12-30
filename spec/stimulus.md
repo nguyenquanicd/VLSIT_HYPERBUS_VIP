@@ -40,3 +40,8 @@ Observed fields include write_en, register_space, linear, extra_latency. These a
 - [uvm/hyperbus_monitor.svh](../uvm/hyperbus_monitor.svh)
 - [uvm/hyperbus_vip_pkg.sv](../uvm/hyperbus_vip_pkg.sv)
 - [uvm/seq/hyperbus_library.svh](../uvm/seq/hyperbus_library.svh)
+
+
+## Sequenced operations
+
+See [multi-step UVM operations](services.md) for command fields and an example.

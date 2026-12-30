@@ -8,6 +8,8 @@ class hyperbus_driver extends uvm_driver #(hyperbus_item);
   virtual function void post_drive(hyperbus_item item);
   endfunction
   task run_phase(uvm_phase phase);
+    hyperbus_service_item service;
+    realtime saved_delay;
     bit done,reset_seen;
     cfg.vif.idle();
     forever begin
@@ -17,6 +19,7 @@ class hyperbus_driver extends uvm_driver #(hyperbus_item);
       req.status=0;
       req.responses.delete();
       pre_drive(req);
+      saved_delay=cfg.vif.sample_delay_ns;
       fork
         begin
           do cfg.vif.tick(); while(cfg.vif.rst_n!==1);
@@ -28,7 +31,8 @@ class hyperbus_driver extends uvm_driver #(hyperbus_item);
                 cfg.vif.cs_n=0; cfg.vif.dq_oe=1; cfg.vif.dq_out='x;
                 cfg.vif.tick();
                 cfg.vif.idle();
-              end else if(req.extended_mode)
+              end else if($cast(service,req)) service.execute(cfg.vif);
+              else if(req.extended_mode)
                 cfg.vif.transfer_block(req.opt_ca_hi, req.opt_ca_lo, req.opt_latency, req.opt_variable_latency,
                                        req.words,req.masks,req.responses,req.status);
               else cfg.vif.transfer(req.ca, req.data, req.mask, req.latency, req.result);
@@ -47,6 +51,7 @@ class hyperbus_driver extends uvm_driver #(hyperbus_item);
       else req.completion=req.status?hyperbus_item::ERROR:hyperbus_item::OK;
       if(!done) begin
         req.status=4;
+        cfg.vif.sample_delay_ns=saved_delay;
         cfg.vif.idle();
         if(!reset_seen) `uvm_error("TIMEOUT","Transaction watchdog expired")
       end

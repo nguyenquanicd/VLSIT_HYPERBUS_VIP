@@ -58,5 +58,11 @@
     "linear",
     "extra_latency"
   ],
-  "injection": "UNKNOWN_DATA"
+  "injection": "UNKNOWN_DATA",
+  "service_sequences": [
+    "hyperbus_train_read_seq",
+    "hyperbus_train_rom_seq",
+    "hyperbus_train_consensus_seq",
+    "hyperbus_chain_seq"
+  ]
 }

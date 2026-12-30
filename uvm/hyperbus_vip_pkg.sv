@@ -4,6 +4,7 @@ package hyperbus_vip_pkg;
   `include "uvm_macros.svh"
   `include "hyperbus_item.svh"
   `include "hyperbus_cfg.svh"
+  `include "hyperbus_services.svh"
   `include "hyperbus_driver.svh"
   `include "hyperbus_monitor.svh"
   `include "hyperbus_coverage.svh"
