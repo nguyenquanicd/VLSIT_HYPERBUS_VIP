@@ -22,7 +22,7 @@ Program latency >=3 and skew_ns below one half clock period. Preload response da
 
 ## Limits
 
-Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior. See [extension API](extensions.md) for details. No qualification results.
+Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available. See [extension API](extensions.md) for details. No qualification results.
 
 ## Companion API
 
@@ -44,3 +44,8 @@ See the [profile API and configuration](profiles.md). Runtime qualification is d
 ## Read-only multi-address delay calibration
 
 See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.
+
+
+## Non-destructive training without a known pattern
+
+See the [combined mode API](combinations.md). Runtime qualification is deferred.

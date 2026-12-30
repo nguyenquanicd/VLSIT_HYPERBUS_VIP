@@ -161,3 +161,49 @@ task automatic train_rom(input bit[31:0] addresses[$],input logic[15:0] expected
   selected=center_tap(passing);
   sample_delay_ns=selected<0?original:selected*step_ns;
 endtask
+
+
+// Blind read training. Require a unique majority of repeatable samples and transitions.
+task automatic train_consensus(input bit[31:0] base,input int unsigned length,latency,taps,
+    attempts,budget,output int selected,output logic[31:0] learned[$]);
+  typedef logic [31:0] sample_t[$];
+  sample_t samples[],words;
+  int best,votes,good;
+  bit stable[],passing[],ok;
+  realtime original,t,spacing;
+  selected=-1; learned.delete(); good=0; votes=0; best=-1;
+  if(!length || latency<3 || attempts<2 || taps<3) return;
+  if(!budget) budget=(latency*2+length+8)*12;
+  tick(); t=$realtime; tick(); spacing=2*($realtime-t)/taps;
+  original=sample_delay_ns;
+  samples=new[taps]; stable=new[taps]; passing=new[taps];
+  for(int i=0;i<taps;i++) begin
+    sample_delay_ns=spacing*i; stable[i]=1;
+    for(int j=0;j<attempts;j++) begin
+      bit activity;
+      activity=0; words.delete(); repeat(length) words.push_back(0);
+      scratch_access(1,base,latency,budget,words,ok);
+      if(!ok) begin stable[i]=0; break; end
+      foreach(words[k]) begin
+        if($isunknown(words[k][15:0])) stable[i]=0;
+        if(words[k][15:8]!=words[k][7:0] || words[k]!=words[0]) activity=1;
+      end
+      if(!activity || (j && words!==samples[i])) stable[i]=0;
+      if(!stable[i]) break;
+      samples[i]=words;
+    end
+    if(stable[i]) good++;
+  end
+  foreach(samples[i]) if(stable[i]) begin
+    int count;
+    count=0;
+    foreach(stable[j]) if(stable[j] && samples[j]===samples[i]) count++;
+    if(count>votes) begin best=i; votes=count; end
+  end
+  if(votes>=2 && 2*votes>good) begin
+    learned=samples[best];
+    foreach(stable[i]) passing[i]=stable[i] && samples[i]===learned;
+    selected=center_tap(passing);
+  end
+  sample_delay_ns=selected<0?original:spacing*selected;
+endtask

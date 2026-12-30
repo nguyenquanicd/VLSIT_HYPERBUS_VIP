@@ -25,3 +25,8 @@ See the [profile API and configuration](spec/profiles.md). Runtime qualification
 ## Read-only multi-address delay calibration
 
 See the [advanced mode API and configuration](spec/modes.md). Runtime qualification is deferred.
+
+
+## Non-destructive training without a known pattern
+
+See the [combined mode API](spec/combinations.md). Runtime qualification is deferred.

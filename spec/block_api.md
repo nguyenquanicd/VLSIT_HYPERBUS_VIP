@@ -22,7 +22,7 @@ The initial single-role scope is extended below. This is an unqualified source e
 
 DDR target with CA encoding, latency, refresh and calibration helpers. Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior. See [responder usage](responder.md).
+Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available. See [responder usage](responder.md).
 
 
 ## Extended profile
@@ -38,3 +38,8 @@ See the [profile API and configuration](profiles.md). Runtime qualification is d
 ## Read-only multi-address delay calibration
 
 See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.
+
+
+## Non-destructive training without a known pattern
+
+See the [combined mode API](combinations.md). Runtime qualification is deferred.

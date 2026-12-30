@@ -3,7 +3,7 @@
   "tag": "hyperbus",
   "protocol": "HyperBus",
   "scope": "Multiword DDR CA, masked writes, register write bypass, RWDS latency selection and read edge sampling",
-  "deferred": "Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior.",
+  "deferred": "Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available.",
   "outputs": {
     "cs_n": 1,
     "ck": 1,
@@ -37,5 +37,6 @@
   "role_extension": "DDR target with CA encoding, latency, refresh and calibration helpers",
   "extensions": "Automated read training and differential path delay model",
   "profile": "Automatic scratch-pattern training and restoration",
-  "advanced_modes": "Read-only multi-address delay calibration"
+  "advanced_modes": "Read-only multi-address delay calibration",
+  "combinations": "Non-destructive training without a known pattern"
 }

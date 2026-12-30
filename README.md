@@ -26,7 +26,7 @@ Target CA decode, programmable refresh latency, DDR read strobes and masked writ
 
 Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-**Current limits** — Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior.
+**Current limits** — Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available.
 
 
 ## Extended profile
@@ -42,3 +42,8 @@ See the [profile API and configuration](spec/profiles.md). Runtime qualification
 ## Read-only multi-address delay calibration
 
 See the [advanced mode API and configuration](spec/modes.md). Runtime qualification is deferred.
+
+
+## Non-destructive training without a known pattern
+
+See the [combined mode API](spec/combinations.md). Runtime qualification is deferred.

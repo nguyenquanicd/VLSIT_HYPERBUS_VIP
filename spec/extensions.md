@@ -6,7 +6,7 @@ Call train_read with a known external training location, expected 16-bit words, 
 
 ## Integration limits
 
-Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior.
+Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available.
 
 Use the updated sim/hyperbus_vip.f from the repository root with UVM compiled first. Additional standalone interfaces and modules require explicit instantiation. The default UVM agent does not automatically enable them. Run standalone tasks only while their pins have no other active driver. Provide external reset and timeout handling.
 
@@ -30,3 +30,8 @@ See the [profile API and configuration](profiles.md). Runtime qualification is d
 ## Read-only multi-address delay calibration
 
 See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.
+
+
+## Non-destructive training without a known pattern
+
+See the [combined mode API](combinations.md). Runtime qualification is deferred.

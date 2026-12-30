@@ -1,0 +1,21 @@
+# HyperBus · Non-destructive training without a known pattern
+
+## Usage
+
+Call train_consensus(base,length,latency,taps,attempts,budget,selected,learned) with at least three taps and two repeats. Zero budget derives a deadline from latency and length. The scan rejects unknowns and static patterns, requires a majority among stable taps, and chooses the center of the longest agreeing window. Failure restores the previous delay. No writes are issued.
+
+## Integration
+
+Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available.
+
+Use sim/hyperbus_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
+
+## Implementation
+
+- [hdl/hyperbus_block.svh](../hdl/hyperbus_block.svh)
+
+See [advanced modes](modes.md), [profile API](profiles.md), [earlier extensions](extensions.md), [responder](responder.md) and [transfer tasks](block_api.md).
+
+## Status
+
+Design reference — Infineon HyperBus specification. Runtime qualification is NOT_RUN. Stimulus policies cannot serve as independent RTL DUTs.

@@ -6,7 +6,7 @@ Call auto_train(scratch,latency,taps,budget,selected,restored) on four reserved 
 
 ## Integration
 
-Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior.
+Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available.
 
 Use sim/hyperbus_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
 
@@ -24,3 +24,8 @@ Design reference — Infineon HyperBus specification. Runtime qualification is N
 ## Read-only multi-address delay calibration
 
 See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.
+
+
+## Non-destructive training without a known pattern
+
+See the [combined mode API](combinations.md). Runtime qualification is deferred.
