@@ -22,7 +22,13 @@ class hyperbus_driver extends uvm_driver #(hyperbus_item);
           do cfg.vif.tick(); while(cfg.vif.rst_n!==1);
           fork
             begin
-              if(req.extended_mode)
+              if(req.inj!=hyperbus_item::NO_FAULT) begin
+                cfg.vif.idle();
+                req.exp_chk_id=hyperbus_chk_pkg::CHECK_ID;
+                cfg.vif.cs_n=0; cfg.vif.dq_oe=1; cfg.vif.dq_out='x;
+                cfg.vif.tick();
+                cfg.vif.idle();
+              end else if(req.extended_mode)
                 cfg.vif.transfer_block(req.opt_ca_hi, req.opt_ca_lo, req.opt_latency, req.opt_variable_latency,
                                        req.words,req.masks,req.responses,req.status);
               else cfg.vif.transfer(req.ca, req.data, req.mask, req.latency, req.result);
