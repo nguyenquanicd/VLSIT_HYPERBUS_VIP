@@ -6,7 +6,7 @@ Call train_read with a known external training location, expected 16-bit words, 
 
 ## Integration limits
 
-Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available.
+Use train_lanes with known bursts for per-DQ delays or train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors.
 
 Use the updated sim/hyperbus_vip.f from the repository root with UVM compiled first. Additional standalone interfaces and modules require explicit instantiation. The default UVM agent does not automatically enable them. Run standalone tasks only while their pins have no other active driver. Provide external reset and timeout handling.
 
@@ -40,3 +40,8 @@ See the [combined mode API](combinations.md). Runtime qualification is deferred.
 ## Mapped linear, wrapped and hybrid HyperBus responses
 
 See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.
+
+
+## Read-only lane training
+
+See [per-DQ window selection, timing and readback](lane_training.md).

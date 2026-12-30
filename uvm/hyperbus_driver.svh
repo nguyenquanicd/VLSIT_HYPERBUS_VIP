@@ -10,7 +10,8 @@ class hyperbus_driver extends uvm_driver #(hyperbus_item);
   task run_phase(uvm_phase phase);
     hyperbus_service_item service;
     realtime saved_delay;
-    bit done,reset_seen;
+    bit done,reset_seen,saved_mode;
+    realtime saved_lanes[8];
     cfg.vif.idle();
     forever begin
       seq_item_port.get_next_item(req);
@@ -20,6 +21,7 @@ class hyperbus_driver extends uvm_driver #(hyperbus_item);
       req.responses.delete();
       pre_drive(req);
       saved_delay=cfg.vif.sample_delay_ns;
+      saved_mode=cfg.vif.use_lane_delays; saved_lanes=cfg.vif.lane_delay_ns;
       fork
         begin
           do cfg.vif.tick(); while(cfg.vif.rst_n!==1);
@@ -52,6 +54,7 @@ class hyperbus_driver extends uvm_driver #(hyperbus_item);
       if(!done) begin
         req.status=4;
         cfg.vif.sample_delay_ns=saved_delay;
+        cfg.vif.use_lane_delays=saved_mode; cfg.vif.lane_delay_ns=saved_lanes;
         cfg.vif.idle();
         if(!reset_seen) `uvm_error("TIMEOUT","Transaction watchdog expired")
       end

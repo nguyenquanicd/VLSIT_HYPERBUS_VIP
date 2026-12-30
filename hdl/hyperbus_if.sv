@@ -15,7 +15,7 @@ interface hyperbus_if(input logic clk, rst_n);
   task automatic sample_edge(); @(posedge clk); endtask
 
   task automatic idle();
-    cs_n='0; ck='0; dq_out='0; dq_oe='0; rwds_out='0; rwds_oe='0; cs_n=1;
+    cs_n=1; ck='0; dq_out='0; dq_oe='0; rwds_out='0; rwds_oe='0;
   endtask
   task automatic transfer(
     input bit [47:0] ca,

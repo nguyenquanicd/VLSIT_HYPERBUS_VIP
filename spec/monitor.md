@@ -38,3 +38,8 @@ Design reference — Infineon HyperBus specification. Runtime qualification is N
 ## Command and byte-pair framing
 
 The monitor flags missing command drive, unknown CA bytes, empty payloads, incomplete byte pairs, register writes of unexpected length and unknown memory write masks. Masked payload data remains available for analysis.
+
+
+## Read-only lane training
+
+See [per-DQ window selection, timing and readback](lane_training.md).

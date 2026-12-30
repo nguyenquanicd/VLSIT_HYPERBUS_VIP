@@ -31,3 +31,8 @@ Each service uses the existing active driver's hooks and watchdog. Configure all
 
 
 Runtime qualification remains deferred.
+
+
+## Read-only lane training
+
+See [per-DQ window selection, timing and readback](lane_training.md).

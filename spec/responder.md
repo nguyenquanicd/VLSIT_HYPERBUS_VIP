@@ -22,7 +22,7 @@ Program latency >=3 and skew_ns below one half clock period. Preload response da
 
 ## Limits
 
-Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available. See [extension API](extensions.md) for details. No qualification results.
+Use train_lanes with known bursts for per-DQ delays or train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors. See [extension API](extensions.md) for details. No qualification results.
 
 ## Companion API
 

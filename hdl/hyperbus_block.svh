@@ -2,6 +2,8 @@
 
 
 realtime sample_delay_ns=0.0;
+realtime lane_delay_ns[8];
+bit use_lane_delays;
 task automatic transfer_block(
   input int unsigned ca_hi, ca_lo, latency, variable_latency,
   inout logic [31:0] words[$],
@@ -9,13 +11,26 @@ task automatic transfer_block(
   output logic [31:0] responses[$],
   output int unsigned status
 );
+  realtime delays[8];
+  foreach(delays[k]) delays[k]=use_lane_delays?lane_delay_ns[k]:sample_delay_ns;
+  transfer_at(ca_hi,ca_lo,latency,variable_latency,words,masks,responses,status,delays);
+endtask
+
+task automatic transfer_at(
+  input int unsigned ca_hi, ca_lo, latency, variable_latency,
+  inout logic [31:0] words[$],
+  input logic [31:0] masks[$],
+  output logic [31:0] responses[$],
+  output int unsigned status,input realtime delays[8]
+);
   status=0; responses.delete();
   begin : execute_block
   bit [47:0] cmd;
   bit extra;
   int cycles;
-  logic old_rwds;
+  int received;
   cmd={ca_hi[15:0],ca_lo};
+  foreach(delays[k]) if(delays[k]<0) begin status=1; return; end
   if(ca_hi>65535 || !words.size() || latency<3 || (masks.size() && masks.size()!=words.size())) begin status=1; return; end
   cs_n=0; dq_oe=1; rwds_oe=0; tick();
   for(int i=5;i>=0;i--) begin
@@ -32,15 +47,47 @@ task automatic transfer_block(
       tick(); ck=!ck; tick();
     end
   end else begin
-    old_rwds=rwds_in;
-    foreach(words[i]) begin
-      words[i]=0;
-      for(int j=1;j>=0;j--) begin
-        do begin tick(); ck=!ck; tick(); end while($isunknown(rwds_in) || rwds_in===old_rwds);
-        old_rwds=rwds_in; if(sample_delay_ns>0) #(sample_delay_ns); words[i][8*j+:8]=dq_in;
-      end
-    end
-    if(ck) begin tick(); ck=0; tick(); end
+    // CK drives exactly two data edges per word. A strobe-relative
+    // sampler runs independently, so sampling never stretches the clock.
+    received=0;
+    fork begin
+      bit finished;
+      fork
+        begin
+          repeat(words.size()) repeat(2) begin tick(); ck=!ck; tick(); end
+          // Keep CS active until the final sample, with bounded strobe loss.
+          repeat(4) begin
+            if(finished) break;
+            tick();
+          end
+        end
+        begin
+          foreach(words[i]) begin
+            words[i]=0;
+            for(int j=1;j>=0;j--) begin
+              logic [7:0] octet;
+              do @(rwds_in); while(rwds_in!==j[0]);
+              fork
+                begin #(delays[0]); octet[0]=dq_in[0]; end
+                begin #(delays[1]); octet[1]=dq_in[1]; end
+                begin #(delays[2]); octet[2]=dq_in[2]; end
+                begin #(delays[3]); octet[3]=dq_in[3]; end
+                begin #(delays[4]); octet[4]=dq_in[4]; end
+                begin #(delays[5]); octet[5]=dq_in[5]; end
+                begin #(delays[6]); octet[6]=dq_in[6]; end
+                begin #(delays[7]); octet[7]=dq_in[7]; end
+              join
+              words[i][8*j+:8]=octet;
+            end
+            received++;
+          end
+          finished=1;
+          wait(1'b0);
+        end
+      join_any
+      disable fork;
+    end join
+    if(received!=words.size()) status=3;
   end
   cs_n=1; dq_oe=0; rwds_oe=0; tick();
   end
@@ -70,8 +117,12 @@ task automatic train_read(input bit[31:0] address,input logic[15:0] known[$],
   bit [47:0] ca;
   int unsigned status;
   realtime saved;
+  bit prior_mode;
   saved=sample_delay_ns; selected=-1;
-  if(!taps || !attempts || !known.size() || step_ns<=0 || !timeout_cycles) return;
+  if(!taps || !attempts || !known.size() || step_ns<=0 || !timeout_cycles ||
+     latency<3 || 64'(address)+known.size()>64'h100000000) return;
+  foreach(known[i]) if($isunknown(known[i])) return;
+  prior_mode=use_lane_delays; use_lane_delays=0;
   passing=new[taps]; ca=make_ca(1,0,1,address);
   for(int j=0;j<taps;j++) begin
     sample_delay_ns=j*step_ns; passing[j]=1;
@@ -93,6 +144,7 @@ task automatic train_read(input bit[31:0] address,input logic[15:0] known[$],
   end
   selected=center_tap(passing);
   sample_delay_ns=selected<0?saved:selected*step_ns;
+  if(selected<0) use_lane_delays=prior_mode;
 endtask
 
 
@@ -122,7 +174,7 @@ task automatic auto_train(input bit[31:0] scratch,input int unsigned latency,tap
   bit ok;
   realtime t,step_ns;
   selected=-1; restored=0;
-  if(taps<2 || !budget || latency<3) return;
+  if(taps<2 || !budget || latency<3 || scratch>32'hfffffffc) return;
   tick(); t=$realtime; tick(); step_ns=2*($realtime-t)/taps;
   pattern='{16'haa55,16'h55aa,16'h00ff,16'hff00};
   foreach(pattern[i]) begin backup.push_back(0); words.push_back(pattern[i]); end
@@ -143,10 +195,12 @@ task automatic train_rom(input bit[31:0] addresses[$],input logic[15:0] expected
   bit passing[],ok;
   realtime original,step_ns,t;
   logic [31:0] values[$];
+  bit prior_mode;
   selected=-1;
   if(taps<2 || !addresses.size() || addresses.size()!=expected.size() ||
      latency<3 || !budget) return;
   foreach(expected[i]) if($isunknown(expected[i])) return;
+  prior_mode=use_lane_delays; use_lane_delays=0;
   original=sample_delay_ns;
   tick(); t=$realtime; tick(); step_ns=2*($realtime-t)/taps;
   passing=new[taps];
@@ -160,6 +214,7 @@ task automatic train_rom(input bit[31:0] addresses[$],input logic[15:0] expected
   end
   selected=center_tap(passing);
   sample_delay_ns=selected<0?original:selected*step_ns;
+  if(selected<0) use_lane_delays=prior_mode;
 endtask
 
 
@@ -171,10 +226,13 @@ task automatic train_consensus(input bit[31:0] base,input int unsigned length,la
   int best,votes,good;
   bit stable[],passing[],ok;
   realtime original,t,spacing;
+  bit prior_mode;
   selected=-1; learned.delete(); good=0; votes=0; best=-1;
-  if(!length || latency<3 || attempts<2 || taps<3) return;
+  if(!length || latency<3 || attempts<2 || taps<3 ||
+      64'(base)+length>64'h100000000) return;
   if(!budget) budget=(latency*2+length+8)*12;
   tick(); t=$realtime; tick(); spacing=2*($realtime-t)/taps;
+  prior_mode=use_lane_delays; use_lane_delays=0;
   original=sample_delay_ns;
   samples=new[taps]; stable=new[taps]; passing=new[taps];
   for(int i=0;i<taps;i++) begin
@@ -206,4 +264,94 @@ task automatic train_consensus(input bit[31:0] base,input int unsigned length,la
     selected=center_tap(passing);
   end
   sample_delay_ns=selected<0?original:spacing*selected;
+  if(selected<0) use_lane_delays=prior_mode;
+endtask
+
+
+// Read-only scan of known, independently addressed reference bursts.
+// The delay settings are local to this operation until the final commit.
+task automatic train_lanes(input bit [31:0] addresses[$],input int unsigned lengths[$],
+    input logic [15:0] expected[$],input int unsigned latency,taps,attempts,budget,min_span,
+    input bit variable_latency,output bit [7:0] pass_masks[$],
+    output int selected[$],output int unsigned spans[$],output int unsigned status);
+  realtime delays[8],start_time,spacing;
+  longint unsigned total;
+  logic [15:0] highs,lows;
+  bit [7:0] passing;
+  status=1; pass_masks.delete(); selected.delete(); spans.delete();
+  if(!addresses.size() || lengths.size()!=addresses.size() || latency<3 ||
+     !attempts || !budget || !min_span || min_span>taps || taps<2 ||
+     taps>=32'h7fffffff) return;
+  total=0; highs=0; lows=0;
+  foreach(lengths[i]) begin
+    if(!lengths[i] || 64'(addresses[i])+lengths[i]>64'h100000000) return;
+    total+=lengths[i];
+  end
+  if(total!=expected.size()) return;
+  foreach(expected[i]) begin
+    if($isunknown(expected[i])) return;
+    highs|=expected[i]; lows|=~expected[i];
+  end
+  // Both voltage levels must be represented for each lane on both edges.
+  if(!(&highs && &lows)) return;
+  tick(); start_time=$realtime; tick(); spacing=2*($realtime-start_time)/taps;
+  if(spacing<0.001) return;
+  for(int tap=0;tap<=taps;tap++) begin
+    if(tap<taps) foreach(delays[k]) delays[k]=tap*spacing;
+    else begin
+      bit viable;
+      viable=1;
+      for(int k=0;k<8;k++) begin
+        int unsigned run,best;
+        int midpoint;
+        run=0; best=0; midpoint=-1;
+        foreach(pass_masks[j]) begin
+          run=pass_masks[j][k]?run+1:0;
+          if(run>best) begin best=run; midpoint=j-run/2; end
+        end
+        spans.push_back(best);
+        if(best<min_span) begin viable=0; selected.push_back(-1); end
+        else begin selected.push_back(midpoint); delays[k]=spacing*midpoint; end
+      end
+      if(!viable) begin status=2; return; end
+    end
+    passing='1;
+    repeat(attempts) begin
+      int offset;
+      offset=0;
+      foreach(addresses[i]) begin
+        logic [31:0] values[$],masks[$],responses[$];
+        bit [47:0] ca;
+        bit done;
+        int unsigned rc;
+        ca=make_ca(1,0,1,addresses[i]);
+        repeat(lengths[i]) values.push_back(0);
+        done=0;
+        fork begin
+          fork
+            begin
+              transfer_at(ca[47:32],ca[31:0],latency,variable_latency,
+                          values,masks,responses,rc,delays);
+              done=1;
+            end
+            repeat(budget) tick();
+          join_any
+          disable fork;
+        end join
+        if(!done || rc || rst_n!==1) begin
+          idle(); status=3; return;
+        end
+        foreach(values[j]) for(int k=0;k<8;k++) begin
+          if(values[j][k]!==expected[offset+j][k] ||
+             values[j][8+k]!==expected[offset+j][8+k]) passing[k]=0;
+        end
+        offset+=lengths[i];
+        repeat(2) tick();
+      end
+    end
+    if(tap<taps) pass_masks.push_back(passing);
+    else if(!(&passing)) begin status=4; return; end
+  end
+  if(rst_n!==1) begin status=3; return; end
+  lane_delay_ns=delays; use_lane_delays=1; status=0;
 endtask

@@ -22,7 +22,7 @@ The initial single-role scope is extended below. This is an unqualified source e
 
 DDR target with CA encoding, latency, refresh and calibration helpers. Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available. See [responder usage](responder.md).
+Use train_lanes with known bursts for per-DQ delays or train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors. See [responder usage](responder.md).
 
 
 ## Extended profile

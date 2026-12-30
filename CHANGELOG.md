@@ -64,3 +64,8 @@ Runtime qualification remains deferred.
 In unmapped mode key by register-space bit above the 32-bit word address. The ordinary response still supplies initial latency at CS assertion. After CA a keyed packet can replace its read payload. With blocking_reply enabled preload the initial response too. Mapped reads continue to use storage.
 
 See [response policy and reset behavior](spec/responder.md).
+
+
+## Read-only lane training
+
+See [per-DQ window selection, timing and readback](spec/lane_training.md).

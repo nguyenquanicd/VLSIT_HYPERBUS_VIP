@@ -26,7 +26,7 @@ Target CA decode, programmable refresh latency, DDR read strobes and masked writ
 
 Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-**Current limits** — Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available.
+**Current limits** — Use train_lanes with known bursts for per-DQ delays or train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors.
 
 
 ## Extended profile
@@ -67,3 +67,8 @@ See [sequence classes and monitor coverage](spec/stimulus.md). Runtime qualifica
 ## Sequenced operations
 
 See [multi-step UVM operations](spec/services.md) for command fields and an example.
+
+
+## Read-only lane training
+
+See [per-DQ window selection, timing and readback](spec/lane_training.md).

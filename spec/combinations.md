@@ -6,7 +6,7 @@ Call train_consensus(base,length,latency,taps,attempts,budget,selected,learned) 
 
 ## Integration
 
-Select a stable region with transitions. Repeated wrong samples can agree. Use train_rom when authoritative expected data is available.
+Use train_lanes with known bursts for per-DQ delays or train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors.
 
 Use sim/hyperbus_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
 
