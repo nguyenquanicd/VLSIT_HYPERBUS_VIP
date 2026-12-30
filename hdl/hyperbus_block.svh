@@ -355,3 +355,89 @@ task automatic train_lanes(input bit [31:0] addresses[$],input int unsigned leng
   if(rst_n!==1) begin status=3; return; end
   lane_delay_ns=delays; use_lane_delays=1; status=0;
 endtask
+
+
+// Compute logical word positions before splitting a burst. The extra bit
+// signals overflow so writes can be rejected before the first CS assertion.
+function automatic longint unsigned span_word(input longint unsigned base,index,
+    input int unsigned burst_mode,wrap_words);
+  if(!burst_mode) return base+index;
+  if(burst_mode==2 && index>=wrap_words) return base-base%wrap_words+index;
+  return base-base%wrap_words+(base%wrap_words+index)%wrap_words;
+endfunction
+
+task automatic byte_burst(input bit rd,input bit [32:0] start_byte,
+    input int unsigned burst_mode,wrap_words,latency,input bit variable_latency,
+    input int unsigned max_ck,recovery_ticks,input bit high_byte_first,
+    inout logic [7:0] bytes[$],input bit enables[$],
+    output bit [31:0] effective[$],output int unsigned chunks[$],
+    output int unsigned completed,status);
+  longint unsigned base,total;
+  int unsigned limit,index,offset,n,rc;
+  logic [31:0] data_q[$],masks_q[$],responses[$];
+  bit [47:0] ca;
+  status=1; completed=0; chunks.delete(); effective.delete();
+  if(!bytes.size() || burst_mode>2 || latency<3 || latency>32'h1fffffff ||
+     (burst_mode && !(wrap_words inside {8,16,32,64})) ||
+     (enables.size() && (rd || enables.size()!=bytes.size()))) return;
+  if(max_ck && max_ck<=2*latency) return;
+  if(!rd) foreach(bytes[k]) begin
+    if((!enables.size() || enables[k]) && $isunknown(bytes[k])) return;
+  end
+  offset=start_byte[0]; base=start_byte>>1;
+  total=(64'(bytes.size())+offset+1)/2;
+  if(span_word(base,total-1,burst_mode,wrap_words)>64'hffffffff) return;
+  limit=max_ck?max_ck-2*latency:total;
+  index=0;
+  while(index<total) begin
+    bit [31:0] first;
+    bit linear;
+    first=span_word(base,index,burst_mode,wrap_words);
+    // Use the native CA for the first segment. A subsequent CA would
+    // restart the hybrid wrap counter, so continue in linear runs.
+    linear=!burst_mode || index!=0;
+    n=total-index;
+    if(n>limit) n=limit;
+    if(index && burst_mode) begin
+      for(int j=1;j<n;j++) begin
+        if(span_word(base,index+j,burst_mode,wrap_words)!=64'(first)+j) begin
+          n=j; break;
+        end
+      end
+    end
+    ca=make_ca(rd,0,linear,first);
+    data_q.delete(); masks_q.delete();
+    for(int j=0;j<n;j++) begin
+      logic [31:0] value,mask;
+      value=0; mask=3;
+      for(int l=0;l<2;l++) begin
+        longint signed k;
+        int lane;
+        k=2*(64'(index)+j)+l-offset; lane=l^int'(high_byte_first);
+        if(k<0 || k>=bytes.size()) continue;
+        if(!rd && (!enables.size() || enables[k])) begin
+          value[8*lane+:8]=bytes[k]; mask[lane]=0;
+        end
+      end
+      data_q.push_back(value); masks_q.push_back(mask);
+    end
+    transfer_block(ca[47:32],ca[31:0],latency,variable_latency,
+                   data_q,masks_q,responses,rc);
+    if(rc) begin status=rc; return; end
+    chunks.push_back(n);
+    for(int j=0;j<n;j++) begin
+      effective.push_back(span_word(base,index+j,burst_mode,wrap_words));
+      for(int l=0;l<2;l++) begin
+        int lane;
+        lane=l^int'(high_byte_first);
+        if(!index && !j && l<offset) continue;
+        if(completed>=bytes.size()) break;
+        if(rd) bytes[completed]=data_q[j][8*lane+:8];
+        completed++;
+      end
+    end
+    index+=n;
+    if(index<total) repeat(recovery_ticks) tick();
+  end
+  status=0;
+endtask

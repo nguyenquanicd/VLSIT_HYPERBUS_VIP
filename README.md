@@ -72,3 +72,7 @@ See [multi-step UVM operations](spec/services.md) for command fields and an exam
 ## Read-only lane training
 
 See [per-DQ window selection, timing and readback](spec/lane_training.md).
+
+## Byte-addressed transfers
+
+See [bounded bursts, effective addresses and RWDS masks](spec/byte_burst.md).

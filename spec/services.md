@@ -36,3 +36,7 @@ Runtime qualification remains deferred.
 ## Read-only lane training
 
 See [per-DQ window selection, timing and readback](lane_training.md).
+
+## Byte-addressed transfers
+
+See [bounded bursts, effective addresses and RWDS masks](byte_burst.md).

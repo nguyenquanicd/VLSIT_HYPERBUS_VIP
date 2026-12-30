@@ -43,3 +43,7 @@ The monitor flags missing command drive, unknown CA bytes, empty payloads, incom
 ## Read-only lane training
 
 See [per-DQ window selection, timing and readback](lane_training.md).
+
+## Byte-addressed transfers
+
+See [bounded bursts, effective addresses and RWDS masks](byte_burst.md).

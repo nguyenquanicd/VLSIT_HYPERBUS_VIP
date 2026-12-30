@@ -48,3 +48,7 @@ See the [combined mode API](combinations.md). Runtime qualification is deferred.
 ## Mapped linear, wrapped and hybrid HyperBus responses
 
 See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.
+
+## Byte-addressed transfers
+
+See [bounded bursts, effective addresses and RWDS masks](byte_burst.md).

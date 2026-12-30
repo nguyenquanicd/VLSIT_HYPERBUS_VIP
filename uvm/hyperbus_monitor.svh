@@ -12,6 +12,8 @@ class hyperbus_transfer extends uvm_sequence_item;
   logic linear;
   logic extra_latency;
   logic [1:0] masks[$];
+  logic [31:0] effective[$];
+  int unsigned ck_edges;
   string reason;
   `uvm_object_utils(hyperbus_transfer)
   virtual function void do_copy(uvm_object rhs);
@@ -34,6 +36,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     linear=source.linear;
     extra_latency=source.extra_latency;
     masks=source.masks;
+    effective=source.effective; ck_edges=source.ck_edges;
     reason=source.reason;
   endfunction
   virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
@@ -46,7 +49,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     if(register_space!==other.register_space) return 0;
     if(linear!==other.linear) return 0;
     if(extra_latency!==other.extra_latency) return 0;
-    if(masks!==other.masks) return 0;
+    if(masks!==other.masks || effective!==other.effective ||
+       ck_edges!=other.ck_edges) return 0;
     return 1;
   endfunction
   virtual function string convert2string();
@@ -63,6 +67,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     text={text,$sformatf(" register_space=%0h",register_space)};
     text={text,$sformatf(" linear=%0h",linear)};
     text={text,$sformatf(" extra_latency=%0h",extra_latency)};
+    text={text,$sformatf(" ck_edges=%0d effective=%p",ck_edges,effective)};
     foreach(masks[i]) text={text,$sformatf(" masks[%0d]=%0h",i,masks[i])};
     text={text," ",reason};
     return text;
@@ -81,6 +86,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("register_space",register_space,$bits(register_space),UVM_HEX);
     recorder.record_field("linear",linear,$bits(linear),UVM_HEX);
     recorder.record_field("extra_latency",extra_latency,$bits(extra_latency),UVM_HEX);
+    recorder.record_field("ck_edges",ck_edges,32,UVM_DEC);
+    foreach(effective[i]) recorder.record_field($sformatf("effective[%0d]",i),effective[i],32,UVM_HEX);
     foreach(masks[i]) recorder.record_field($sformatf("masks[%0d]",i),masks[i],$bits(masks[i]),UVM_HEX);
     recorder.record_string("reason",reason);
   endfunction
@@ -199,6 +206,12 @@ class hyperbus_monitor extends uvm_monitor;
     if(frame==null) begin
       frame=begin_transfer("access"); edges=0; payload_bytes=0; skip=0;
     end
+    if(clock_edge) begin
+      frame.ck_edges++;
+      if(cfg.monitor_max_ck && (64'(frame.ck_edges)>2*64'(cfg.monitor_max_ck))) begin
+        frame.malformed=1; frame.reason="CK budget exceeded";
+      end
+    end
     if(edges<6) begin
       if(!clock_edge) return;
       if($isunknown(p.dq_out) || p.dq_oe!==1) begin
@@ -223,6 +236,15 @@ class hyperbus_monitor extends uvm_monitor;
     value=frame.write_en?p.dq_out:p.dq_in;
     if(payload_bytes%2==0) begin first_byte=value; first_mask=p.rwds_out; end
     else begin
+      int unsigned index,wrap;
+      logic [31:0] origin;
+      index=frame.words.size(); wrap=cfg.monitor_wrap_words;
+      origin=frame.address-frame.address%wrap;
+      if(frame.linear || frame.register_space)
+        frame.effective.push_back(frame.address+index);
+      else if(cfg.monitor_hybrid && index>=wrap)
+        frame.effective.push_back(origin+index);
+      else frame.effective.push_back(origin+(frame.address%wrap+index)%wrap);
       frame.words.push_back({first_byte,value});
       frame.masks.push_back(frame.write_en && !frame.register_space?{first_mask,p.rwds_out}:0);
     end

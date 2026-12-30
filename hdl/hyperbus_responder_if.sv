@@ -59,6 +59,7 @@ interface hyperbus_responder_if  (
   realtime skew_ns=0.1;
   bit mapped=0,hybrid=0;
   int unsigned wrap_words=16;
+  int unsigned max_ck=0;
   logic [15:0] mem_words[bit[31:0]],reg_words[bit[31:0]];
   logic [15:0] fill_value='1;
   function automatic bit[31:0] address_at(input packet q,input int unsigned index);
@@ -83,9 +84,13 @@ interface hyperbus_responder_if  (
 
   task automatic respond();
     packet q,r;
-    wait(cs_n===0); q=new();
+    int unsigned edge_count;
+    bit ca_done,half_word;
+    wait(cs_n===0); q=new(); edge_count=0;
+    if(!(wrap_words inside {8,16,32,64}) || latency<3 || skew_ns<0)
+      $fatal(1,"HyperBus timing or wrap length");
     if(mapped) begin
-      if(!(wrap_words inside {8,16,32,64}) || latency<3) $fatal(1,"HyperBus memory parameters");
+
       r=new();
     end else next_reply(r);
     fork
@@ -96,51 +101,63 @@ interface hyperbus_responder_if  (
         extra=fixed_latency || r.code[0] || (refresh_interval!=0 && ++accesses%refresh_interval==0);
         rwds_oe=1; rwds_out=extra;
         for(int i=5;i>=0;i--) begin @(ck); ca[8*i+:8]=dq_in; end
+        ca_done=1;
         q.write=!ca[47]; q.address={ca[44:16],ca[2:0]}; q.meta=ca[47:45];
+        if($isunknown(ca)) begin q.code[1]=1; wait(1'b0); end
         if(!mapped && !q.write) begin
           packet match;
           if(take_key({ca[46],q.address[31:0]},match)) r=match;
         end
         rwds_oe=0; rwds_out=0;
         cycles=(ca[46] && q.write)?0:latency*(extra?2:1)-3;
+        q.delay_cycles=cycles+3;
         repeat(2*cycles) @(ck);
         if(q.write) begin
           forever begin
             logic [15:0] v;
             logic [1:0] m;
-            @(ck); v[15:8]=dq_in; m[1]=rwds_in;
-            @(ck); v[7:0]=dq_in; m[0]=rwds_in;
+            @(ck); half_word=1; v[15:8]=dq_in; m[1]=rwds_in;
+            @(ck); half_word=0; v[7:0]=dq_in; m[0]=rwds_in;
+            if(ca[46]) m=0;
+            else if($isunknown(m)) q.code[3]=1;
+            q.side.push_back(address_at(q,q.data.size()));
             if(mapped) begin
               bit [31:0] addr;
               logic [15:0] merged;
               addr=address_at(q,q.data.size()); merged=mapped_value(ca[46],addr);
-              if(ca[46]) m=0;
               for(int k=0;k<2;k++) if(m[k]===0) merged[8*k+:8]=v[8*k+:8];
               if(ca[46]) reg_words[addr]=merged; else mem_words[addr]=merged;
-              q.side.push_back(addr);
             end
             q.data.push_back(v); q.mask.push_back(m);
           end
         end else begin
           dq_oe=1; rwds_oe=1;
-          if(mapped) forever begin
+          while(mapped || q.data.size()<r.data.size()) begin
             logic [15:0] word_value;
             bit [31:0] addr;
-            addr=address_at(q,q.data.size()); word_value=mapped_value(ca[46],addr);
+            addr=address_at(q,q.data.size());
+            if(mapped) word_value=mapped_value(ca[46],addr);
+            else word_value=r.data[q.data.size()][15:0];
             for(int j=1;j>=0;j--) begin
-              @(ck); #(skew_ns); dq_out=word_value[8*j+:8]; rwds_out=!rwds_out;
+              @(ck); #(skew_ns); half_word=j[0];
+              dq_out=word_value[8*j+:8]; rwds_out=!rwds_out;
             end
             q.data.push_back(word_value); q.side.push_back(addr);
           end
-          else foreach(r.data[i]) for(int j=1;j>=0;j--) begin
-            @(ck); #(skew_ns); dq_out=r.data[i][8*j+:8]; rwds_out=!rwds_out;
-          end
-          @(posedge cs_n);
+          // Script exhausted. No more strobes may be fabricated.
+          forever begin @(ck); q.code[4]=1; end
         end
+      end
+      forever begin
+        @(ck); edge_count++;
+        if(max_ck && 64'(edge_count)>2*64'(max_ck)) q.code[2]=1;
       end
       @(posedge cs_n);
     join_any
     disable fork;
+    q.count=q.data.size();
+    if(!ca_done || half_word || !q.count || (q.meta[1] && q.write && q.count!=1))
+      q.code[1]=1;
     idle(); notify_request(q);
   endtask
 
