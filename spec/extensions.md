@@ -6,7 +6,7 @@ Call train_read with a known external training location, expected 16-bit words, 
 
 ## Integration limits
 
-Opt-in writes require exclusive scratch memory and a reliable initial read. Unknown values cancel training. Never use valuable data for calibration.
+Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior.
 
 Use the updated sim/hyperbus_vip.f from the repository root with UVM compiled first. Additional standalone interfaces and modules require explicit instantiation. The default UVM agent does not automatically enable them. Run standalone tasks only while their pins have no other active driver. Provide external reset and timeout handling.
 
@@ -25,3 +25,8 @@ Design reference — Infineon HyperBus specification. Development source only. S
 ## Automatic scratch-pattern training and restoration
 
 See the [profile API and configuration](profiles.md). Runtime qualification is deferred.
+
+
+## Read-only multi-address delay calibration
+
+See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.

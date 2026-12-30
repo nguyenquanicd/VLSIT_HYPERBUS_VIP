@@ -20,3 +20,8 @@ Automated read training and differential path delay model. See [integration note
 ## Automatic scratch-pattern training and restoration
 
 See the [profile API and configuration](spec/profiles.md). Runtime qualification is deferred.
+
+
+## Read-only multi-address delay calibration
+
+See the [advanced mode API and configuration](spec/modes.md). Runtime qualification is deferred.

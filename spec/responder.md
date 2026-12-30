@@ -22,7 +22,7 @@ Program latency >=3 and skew_ns below one half clock period. Preload response da
 
 ## Limits
 
-Opt-in writes require exclusive scratch memory and a reliable initial read. Unknown values cancel training. Never use valuable data for calibration. See [extension API](extensions.md) for details. No qualification results.
+Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior. See [extension API](extensions.md) for details. No qualification results.
 
 ## Companion API
 
@@ -39,3 +39,8 @@ Use standalone interface tasks only with the corresponding driver quiescent, res
 ## Automatic scratch-pattern training and restoration
 
 See the [profile API and configuration](profiles.md). Runtime qualification is deferred.
+
+
+## Read-only multi-address delay calibration
+
+See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.

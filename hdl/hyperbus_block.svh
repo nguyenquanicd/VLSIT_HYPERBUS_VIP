@@ -135,3 +135,29 @@ task automatic auto_train(input bit[31:0] scratch,input int unsigned latency,tap
   end
   scratch_access(0,scratch,latency,budget,backup,restored);
 endtask
+
+
+// Intersect passing windows at independent read-only addresses.
+task automatic train_rom(input bit[31:0] addresses[$],input logic[15:0] expected[$],
+    input int unsigned latency,taps,budget,output int selected);
+  bit passing[],ok;
+  realtime original,step_ns,t;
+  logic [31:0] values[$];
+  selected=-1;
+  if(taps<2 || !addresses.size() || addresses.size()!=expected.size() ||
+     latency<3 || !budget) return;
+  foreach(expected[i]) if($isunknown(expected[i])) return;
+  original=sample_delay_ns;
+  tick(); t=$realtime; tick(); step_ns=2*($realtime-t)/taps;
+  passing=new[taps];
+  for(int j=0;j<taps;j++) begin
+    sample_delay_ns=j*step_ns; passing[j]=1;
+    foreach(addresses[i]) begin
+      values.delete(); values.push_back(0);
+      scratch_access(1,addresses[i],latency,budget,values,ok);
+      if(!ok || values[0][15:0]!==expected[i]) begin passing[j]=0; break; end
+    end
+  end
+  selected=center_tap(passing);
+  sample_delay_ns=selected<0?original:selected*step_ns;
+endtask

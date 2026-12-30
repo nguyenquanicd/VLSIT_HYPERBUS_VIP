@@ -22,7 +22,7 @@ The initial single-role scope is extended below. This is an unqualified source e
 
 DDR target with CA encoding, latency, refresh and calibration helpers. Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-Opt-in writes require exclusive scratch memory and a reliable initial read. Unknown values cancel training. Never use valuable data for calibration. See [responder usage](responder.md).
+Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior. See [responder usage](responder.md).
 
 
 ## Extended profile
@@ -33,3 +33,8 @@ Opt-in writes require exclusive scratch memory and a reliable initial read. Unkn
 ## Automatic scratch-pattern training and restoration
 
 See the [profile API and configuration](profiles.md). Runtime qualification is deferred.
+
+
+## Read-only multi-address delay calibration
+
+See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.

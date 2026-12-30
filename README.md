@@ -26,7 +26,7 @@ Target CA decode, programmable refresh latency, DDR read strobes and masked writ
 
 Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-**Current limits** — Opt-in writes require exclusive scratch memory and a reliable initial read. Unknown values cancel training. Never use valuable data for calibration.
+**Current limits** — Use known stable read-only data with switching activity. Choose a timeout long enough for the device latency and refresh behavior.
 
 
 ## Extended profile
@@ -37,3 +37,8 @@ Use make_ca on the controller. Supply a measured delay pass map to center_tap. I
 ## Automatic scratch-pattern training and restoration
 
 See the [profile API and configuration](spec/profiles.md). Runtime qualification is deferred.
+
+
+## Read-only multi-address delay calibration
+
+See the [advanced mode API and configuration](spec/modes.md). Runtime qualification is deferred.
