@@ -9,4 +9,5 @@ package hyperbus_vip_pkg;
   `include "hyperbus_coverage.svh"
   `include "hyperbus_agent.svh"
   `include "hyperbus_seq.svh"
+  `include "hyperbus_responder.svh"
 endpackage

@@ -44,3 +44,18 @@ task automatic transfer_block(
   cs_n=1; dq_oe=0; rwds_oe=0; tick();
   end
 endtask
+
+
+function automatic bit [47:0] make_ca(input bit rd,reg_space,linear,input bit [31:0] word_address);
+  return {rd,reg_space,linear,word_address[31:3],13'b0,word_address[2:0]};
+endfunction
+// Select the center of the longest contiguous passing delay range.
+function automatic int center_tap(input bit passing[]);
+  int longest,run,selected;
+  longest=0; run=0; selected=-1;
+  foreach(passing[i]) begin
+    run=passing[i]?run+1:0;
+    if(run>longest) begin longest=run; selected=i-run/2; end
+  end
+  return selected;
+endfunction

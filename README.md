@@ -2,7 +2,7 @@
 
 **Development preview · NOT_RUN · no approved gates**
 
-Multiword DDR CA, masked writes, register write bypass, RWDS latency selection and read edge sampling. Deferred scope includes Caller supplies encoded CA, digital timing only, no calibration or refresh modeling.
+Multiword DDR CA, masked writes, register write bypass, RWDS latency selection and read edge sampling. See [current limits](spec/responder.md).
 
 [Draft contract](spec/hyperbus_vip_spec.md) · [Interface and transfer task](hdl/hyperbus_if.sv) · [Active example](examples/quickstart/hyperbus_quickstart.sv) · [Passive example](examples/passive/hyperbus_passive.sv)
 
@@ -17,3 +17,13 @@ The preview configuration documents the source interface. It has not been approv
 ## Extended transfers
 
 [Block API, protocol options and limitations](spec/block_api.md) · Development source, verification deferred.
+
+
+## Responder extension
+
+Target CA decode, programmable refresh latency, DDR read strobes and masked write collection. [Integration and limitations](spec/responder.md). Verification deferred.
+
+
+Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
+
+**Current limits** — No analog timing model or autonomous PHY training.
