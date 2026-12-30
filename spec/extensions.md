@@ -1,0 +1,22 @@
+# HyperBus · Automated read training and differential path delay model
+
+## API
+
+Call train_read with a known external training location, expected 16-bit words, latency, tap count, attempts, timeout and step in ns. Each candidate delay is applied to reads. The center of the longest contiguous passing window becomes sample_delay_ns. A failed search returns -1 and restores the earlier delay. hyperbus_channel adds per-path skew and an RC-derived half-voltage delay.
+
+## Integration limits
+
+The integration must supply the training data, valid tap spacing and channel parameters. Clock and strobe behavior are digital.
+
+Use the updated sim/hyperbus_vip.f from the repository root with UVM compiled first. Additional standalone interfaces and modules require explicit instantiation. The default UVM agent does not automatically enable them. Run standalone tasks only while their pins have no other active driver. Provide external reset and timeout handling.
+
+## Source map
+
+- [hdl/hyperbus_advanced.sv](../hdl/hyperbus_advanced.sv)
+- [hdl/hyperbus_responder_if.sv](../hdl/hyperbus_responder_if.sv)
+- [hdl/hyperbus_if.sv](../hdl/hyperbus_if.sv)
+- [hdl/hyperbus_block.svh](../hdl/hyperbus_block.svh)
+
+## Reference and evidence
+
+Design reference — Infineon HyperBus specification. Development source only. Simulation, conformance, coverage, mutation and independent RTL qualification are NOT_RUN. Never substitute these stimulus utilities for a separately sourced RTL DUT.

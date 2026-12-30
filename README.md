@@ -26,4 +26,9 @@ Target CA decode, programmable refresh latency, DDR read strobes and masked writ
 
 Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-**Current limits** — No analog timing model or autonomous PHY training.
+**Current limits** — The integration must supply the training data, valid tap spacing and channel parameters. Clock and strobe behavior are digital.
+
+
+## Extended profile
+
+[Automated read training and differential path delay model](spec/extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.

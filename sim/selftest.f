@@ -5,6 +5,7 @@ hdl/hyperbus_chk_pkg.sv
 hdl/hyperbus_checker.sv
 hdl/hyperbus_if.sv
 hdl/hyperbus_responder_if.sv
+hdl/hyperbus_advanced.sv
 uvm/hyperbus_vip_pkg.sv
 selftest/tests/hyperbus_item_test.sv
 +incdir+selftest

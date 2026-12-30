@@ -22,4 +22,9 @@ The initial single-role scope is extended below. This is an unqualified source e
 
 DDR target with CA encoding, latency, refresh and calibration helpers. Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-No analog timing model or autonomous PHY training. See [responder usage](responder.md).
+The integration must supply the training data, valid tap spacing and channel parameters. Clock and strobe behavior are digital. See [responder usage](responder.md).
+
+
+## Extended profile
+
+[Automated read training and differential path delay model](extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.

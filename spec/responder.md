@@ -22,11 +22,15 @@ Program latency >=3 and skew_ns below one half clock period. Preload response da
 
 ## Limits
 
-No analog eye calibration. Delay, refresh and turnaround are digital parameters. This source has no qualification evidence. It is stimulus and observation infrastructure. An external independent RTL implementation remains necessary for qualification.
-
+The integration must supply the training data, valid tap spacing and channel parameters. Clock and strobe behavior are digital. See [extension API](extensions.md) for details. No qualification results.
 
 ## Companion API
 
 Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
 Use standalone interface tasks only with the corresponding driver quiescent, reset released and an external timeout. Do not run a second service loop on the same pins.
+
+
+## Extended profile
+
+[Automated read training and differential path delay model](extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.

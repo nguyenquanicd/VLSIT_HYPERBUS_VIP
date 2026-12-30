@@ -3,7 +3,7 @@
   "tag": "hyperbus",
   "protocol": "HyperBus",
   "scope": "Multiword DDR CA, masked writes, register write bypass, RWDS latency selection and read edge sampling",
-  "deferred": "No analog timing model or autonomous PHY training.",
+  "deferred": "The integration must supply the training data, valid tap spacing and channel parameters. Clock and strobe behavior are digital.",
   "outputs": {
     "cs_n": 1,
     "ck": 1,
@@ -34,5 +34,6 @@
     "opt_variable_latency": "0"
   },
   "responder": "Target CA decode, programmable refresh latency, DDR read strobes and masked write collection",
-  "role_extension": "DDR target with CA encoding, latency, refresh and calibration helpers"
+  "role_extension": "DDR target with CA encoding, latency, refresh and calibration helpers",
+  "extensions": "Automated read training and differential path delay model"
 }
