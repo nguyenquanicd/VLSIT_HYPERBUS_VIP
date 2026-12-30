@@ -29,3 +29,8 @@ See the [advanced mode API and configuration](modes.md). Runtime qualification i
 ## Non-destructive training without a known pattern
 
 See the [combined mode API](combinations.md). Runtime qualification is deferred.
+
+
+## Mapped linear, wrapped and hybrid HyperBus responses
+
+See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.

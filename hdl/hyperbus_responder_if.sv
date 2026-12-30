@@ -39,6 +39,22 @@ interface hyperbus_responder_if  (
   int unsigned latency=6,refresh_interval=0,accesses=0;
   bit fixed_latency;
   realtime skew_ns=0.1;
+  bit mapped=0,hybrid=0;
+  int unsigned wrap_words=16;
+  logic [15:0] mem_words[bit[31:0]],reg_words[bit[31:0]];
+  logic [15:0] fill_value='1;
+  function automatic bit[31:0] address_at(input packet q,input int unsigned index);
+    bit [31:0] base;
+    base=q.address;
+    if(q.meta[0] || q.meta[1]) return base+index;
+    if(!wrap_words) $fatal(1,"HyperBus wrap length");
+    if(hybrid && index>=wrap_words) return base-base%wrap_words+index;
+    return base-base%wrap_words+(base%wrap_words+index)%wrap_words;
+  endfunction
+  function automatic logic[15:0] mapped_value(input bit reg_space,input bit[31:0] addr);
+    if(reg_space) return reg_words.exists(addr)?reg_words[addr]:fill_value;
+    return mem_words.exists(addr)?mem_words[addr]:fill_value;
+  endfunction
   function automatic bit [47:0] encode_ca(input bit rd,reg_space,linear,input bit [31:0] word_address);
     return {rd,reg_space,linear,word_address[31:3],13'b0,word_address[2:0]};
   endfunction
@@ -49,7 +65,11 @@ interface hyperbus_responder_if  (
 
   task automatic respond();
     packet q,r;
-    wait(cs_n===0); q=new(); next_reply(r);
+    wait(cs_n===0); q=new();
+    if(mapped) begin
+      if(!(wrap_words inside {8,16,32,64}) || latency<3) $fatal(1,"HyperBus memory parameters");
+      r=new();
+    end else next_reply(r);
     fork
       begin
         logic [47:0] ca;
@@ -68,11 +88,29 @@ interface hyperbus_responder_if  (
             logic [1:0] m;
             @(ck); v[15:8]=dq_in; m[1]=rwds_in;
             @(ck); v[7:0]=dq_in; m[0]=rwds_in;
+            if(mapped) begin
+              bit [31:0] addr;
+              logic [15:0] merged;
+              addr=address_at(q,q.data.size()); merged=mapped_value(ca[46],addr);
+              if(ca[46]) m=0;
+              for(int k=0;k<2;k++) if(m[k]===0) merged[8*k+:8]=v[8*k+:8];
+              if(ca[46]) reg_words[addr]=merged; else mem_words[addr]=merged;
+              q.side.push_back(addr);
+            end
             q.data.push_back(v); q.mask.push_back(m);
           end
         end else begin
           dq_oe=1; rwds_oe=1;
-          foreach(r.data[i]) for(int j=1;j>=0;j--) begin
+          if(mapped) forever begin
+            logic [15:0] word_value;
+            bit [31:0] addr;
+            addr=address_at(q,q.data.size()); word_value=mapped_value(ca[46],addr);
+            for(int j=1;j>=0;j--) begin
+              @(ck); #(skew_ns); dq_out=word_value[8*j+:8]; rwds_out=!rwds_out;
+            end
+            q.data.push_back(word_value); q.side.push_back(addr);
+          end
+          else foreach(r.data[i]) for(int j=1;j>=0;j--) begin
             @(ck); #(skew_ns); dq_out=r.data[i][8*j+:8]; rwds_out=!rwds_out;
           end
           @(posedge cs_n);

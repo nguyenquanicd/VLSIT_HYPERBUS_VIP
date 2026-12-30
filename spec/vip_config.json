@@ -38,5 +38,7 @@
   "extensions": "Automated read training and differential path delay model",
   "profile": "Automatic scratch-pattern training and restoration",
   "advanced_modes": "Read-only multi-address delay calibration",
-  "combinations": "Non-destructive training without a known pattern"
+  "combinations": "Non-destructive training without a known pattern",
+  "peer_features": "Mapped linear, wrapped and hybrid HyperBus responses",
+  "peer_constraints": "This sparse storage is stimulus only. Configure latency and strobe skew for the connected part."
 }
