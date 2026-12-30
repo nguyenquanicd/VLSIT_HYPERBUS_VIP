@@ -2,7 +2,7 @@
 
 **Development preview · NOT_RUN · no approved gates**
 
-DDR 48-bit raw CA transfer and two byte write with caller-selected full latency cycles. Deferred scope includes Read capture, RWDS adaptive latency, register writes and timing calibration.
+Multiword DDR CA, masked writes, register write bypass, RWDS latency selection and read edge sampling. Deferred scope includes Caller supplies encoded CA, digital timing only, no calibration or refresh modeling.
 
 [Draft contract](spec/hyperbus_vip_spec.md) · [Interface and transfer task](hdl/hyperbus_if.sv) · [Active example](examples/quickstart/hyperbus_quickstart.sv) · [Passive example](examples/passive/hyperbus_passive.sv)
 
@@ -13,3 +13,7 @@ The sample stream is agent.monitor.samples. The item test checks constructor def
 [Checker](hdl/hyperbus_checker.sv) · [Preview configuration](spec/vip_config.json) · [Parent catalog](https://github.com/nguyenquanicd/VLSIT_OPEN_VIP_CORE)
 
 The preview configuration documents the source interface. It has not been approved as a flow input. The self-test covers item construction only. The shared base snapshot comes from VLSIT_ASIC_VIP_DESIGN_AI_FLOW d27f1da35e6d.
+
+## Extended transfers
+
+[Block API, protocol options and limitations](spec/block_api.md) · Development source, verification deferred.

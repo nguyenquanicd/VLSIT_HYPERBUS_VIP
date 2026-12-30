@@ -2,8 +2,8 @@
   "id": "011",
   "tag": "hyperbus",
   "protocol": "HyperBus",
-  "scope": "DDR 48-bit raw CA transfer and two byte write with caller-selected full latency cycles",
-  "deferred": "Read capture, RWDS adaptive latency, register writes and timing calibration",
+  "scope": "Multiword DDR CA, masked writes, register write bypass, RWDS latency selection and read edge sampling",
+  "deferred": "Caller supplies encoded CA, digital timing only, no calibration or refresh modeling",
   "outputs": {
     "cs_n": 1,
     "ck": 1,
@@ -25,5 +25,12 @@
   "qualification": "NOT_RUN",
   "approved_gates": [],
   "schema": "vlsit_preview/1",
-  "status": "UNQUALIFIED"
+  "status": "UNQUALIFIED",
+  "reference": "Infineon HyperBus Specification",
+  "block_options": {
+    "opt_ca_hi": "0",
+    "opt_ca_lo": "0",
+    "opt_latency": "6",
+    "opt_variable_latency": "0"
+  }
 }

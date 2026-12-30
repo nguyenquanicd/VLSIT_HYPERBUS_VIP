@@ -40,4 +40,5 @@ interface hyperbus_if(input logic clk, rst_n);
     input rst_n, cs_n, ck, dq_out, dq_oe, rwds_out, rwds_oe, dq_in, rwds_in;
   endclocking
   hyperbus_checker u_checker (.*);
+  `include "hyperbus_block.svh"
 endinterface

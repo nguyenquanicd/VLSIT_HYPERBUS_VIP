@@ -1,0 +1,18 @@
+# HyperBus block API
+
+Multiword DDR CA, masked writes, register write bypass, RWDS latency selection and read edge sampling. Reference profile — Infineon HyperBus Specification.
+
+Create a hyperbus_seq and assign transaction = hyperbus_item::type_id::create("request") on that sequence. Set transaction.extended_mode to 1. Fill transaction.words and optional masks using push_back before starting on the active sequencer. Each entry is a 32-bit four-state value. Set the scalar options explicitly as needed. These options are independent of the original single-request fields.
+
+CA is {ca_hi[15:0], ca_lo}. One 16-bit entry per two DDR edges, optional two-bit write masks. Latency is the base count. Fixed latency doubles this value. Reads replace words. Provide complementary CK externally.
+
+| Transaction field | Initial value |
+|---|---|
+| opt_ca_hi | 0 |
+| opt_ca_lo | 0 |
+| opt_latency | 6 |
+| opt_variable_latency | 0 |
+
+Status 0 indicates task completion, 1 rejects an invalid option or length, 2 reports a bus or frame error, 3 reports busy or arbitration loss, and 4 reports reset or watchdog expiry. Inspect responses and words after the sequence finishes. A partial result following reset is invalid. Increase cfg.max_cycles for long transfers.
+
+Deferred scope — Caller supplies encoded CA, digital timing only, no calibration or refresh modeling. This is an unqualified source extension. Pin samples are available through monitor.samples. They do not constitute a protocol decoder or compliance evidence.
