@@ -22,7 +22,7 @@ Program latency >=3 and skew_ns below one half clock period. Preload response da
 
 ## Limits
 
-The integration must supply the training data, valid tap spacing and channel parameters. Clock and strobe behavior are digital. See [extension API](extensions.md) for details. No qualification results.
+Opt-in writes require exclusive scratch memory and a reliable initial read. Unknown values cancel training. Never use valuable data for calibration. See [extension API](extensions.md) for details. No qualification results.
 
 ## Companion API
 
@@ -34,3 +34,8 @@ Use standalone interface tasks only with the corresponding driver quiescent, res
 ## Extended profile
 
 [Automated read training and differential path delay model](extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.
+
+
+## Automatic scratch-pattern training and restoration
+
+See the [profile API and configuration](profiles.md). Runtime qualification is deferred.

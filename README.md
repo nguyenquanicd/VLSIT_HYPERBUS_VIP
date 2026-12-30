@@ -26,9 +26,14 @@ Target CA decode, programmable refresh latency, DDR read strobes and masked writ
 
 Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-**Current limits** — The integration must supply the training data, valid tap spacing and channel parameters. Clock and strobe behavior are digital.
+**Current limits** — Opt-in writes require exclusive scratch memory and a reliable initial read. Unknown values cancel training. Never use valuable data for calibration.
 
 
 ## Extended profile
 
 [Automated read training and differential path delay model](spec/extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.
+
+
+## Automatic scratch-pattern training and restoration
+
+See the [profile API and configuration](spec/profiles.md). Runtime qualification is deferred.

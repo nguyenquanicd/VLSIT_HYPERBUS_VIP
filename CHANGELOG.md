@@ -15,3 +15,8 @@ Target CA decode, programmable refresh latency, DDR read strobes and masked writ
 ## Unreleased extended profile
 
 Automated read training and differential path delay model. See [integration notes](spec/extensions.md).
+
+
+## Automatic scratch-pattern training and restoration
+
+See the [profile API and configuration](spec/profiles.md). Runtime qualification is deferred.

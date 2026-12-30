@@ -6,7 +6,7 @@ Call train_read with a known external training location, expected 16-bit words, 
 
 ## Integration limits
 
-The integration must supply the training data, valid tap spacing and channel parameters. Clock and strobe behavior are digital.
+Opt-in writes require exclusive scratch memory and a reliable initial read. Unknown values cancel training. Never use valuable data for calibration.
 
 Use the updated sim/hyperbus_vip.f from the repository root with UVM compiled first. Additional standalone interfaces and modules require explicit instantiation. The default UVM agent does not automatically enable them. Run standalone tasks only while their pins have no other active driver. Provide external reset and timeout handling.
 
@@ -20,3 +20,8 @@ Use the updated sim/hyperbus_vip.f from the repository root with UVM compiled fi
 ## Reference and evidence
 
 Design reference — Infineon HyperBus specification. Development source only. Simulation, conformance, coverage, mutation and independent RTL qualification are NOT_RUN. Never substitute these stimulus utilities for a separately sourced RTL DUT.
+
+
+## Automatic scratch-pattern training and restoration
+
+See the [profile API and configuration](profiles.md). Runtime qualification is deferred.

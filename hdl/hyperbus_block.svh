@@ -94,3 +94,44 @@ task automatic train_read(input bit[31:0] address,input logic[15:0] known[$],
   selected=center_tap(passing);
   sample_delay_ns=selected<0?saved:selected*step_ns;
 endtask
+
+
+// Use only on an exclusively reserved writable memory interval.
+task automatic scratch_access(input bit rd,input bit [31:0] addr,
+    input int unsigned latency,budget,inout logic [31:0] values[$],output bit ok);
+  logic [31:0] masks[$],responses[$];
+  bit [47:0] ca;
+  int unsigned status;
+  ca=make_ca(rd,0,1,addr); ok=0;
+  fork begin
+    fork
+      begin
+        transfer_block(ca[47:32],ca[31:0],latency,1,values,masks,responses,status);
+        ok=status==0;
+      end
+      repeat(budget) tick();
+    join_any
+    disable fork;
+  end join
+  idle(); repeat(2) tick();
+endtask
+task automatic auto_train(input bit[31:0] scratch,input int unsigned latency,taps,budget,
+    output int selected,output bit restored);
+  logic [31:0] backup[$],words[$];
+  logic [15:0] pattern[$];
+  bit ok;
+  realtime t,step_ns;
+  selected=-1; restored=0;
+  if(taps<2 || !budget || latency<3) return;
+  tick(); t=$realtime; tick(); step_ns=2*($realtime-t)/taps;
+  pattern='{16'haa55,16'h55aa,16'h00ff,16'hff00};
+  foreach(pattern[i]) begin backup.push_back(0); words.push_back(pattern[i]); end
+  scratch_access(1,scratch,latency,budget,backup,ok);
+  if(!ok) return;
+  foreach(backup[i]) if($isunknown(backup[i][15:0])) return;
+  scratch_access(0,scratch,latency,budget,words,ok);
+  if(ok) begin
+    fork begin train_read(scratch,pattern,latency,taps,2,budget,step_ns,selected); end join
+  end
+  scratch_access(0,scratch,latency,budget,backup,restored);
+endtask
