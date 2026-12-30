@@ -57,3 +57,10 @@ See [multi-step UVM operations](spec/services.md) for command fields and an exam
 The monitor flags missing command drive, unknown CA bytes, empty payloads, incomplete byte pairs, register writes of unexpected length and unknown memory write masks. Masked payload data remains available for analysis.
 
 Runtime qualification remains deferred.
+
+
+## Address-specific read data
+
+In unmapped mode key by register-space bit above the 32-bit word address. The ordinary response still supplies initial latency at CS assertion. After CA a keyed packet can replace its read payload. With blocking_reply enabled preload the initial response too. Mapped reads continue to use storage.
+
+See [response policy and reset behavior](spec/responder.md).

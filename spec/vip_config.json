@@ -65,5 +65,7 @@
     "hyperbus_train_consensus_seq",
     "hyperbus_chain_seq"
   ],
-  "monitor_extension": "Command and byte-pair framing"
+  "monitor_extension": "Command and byte-pair framing",
+  "responder_api": "post_key",
+  "responder_policy": "Address-specific read data"
 }

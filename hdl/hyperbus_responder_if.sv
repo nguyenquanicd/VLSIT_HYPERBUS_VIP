@@ -2,6 +2,9 @@
 package hyperbus_responder_pkg;
   timeunit 1ns; timeprecision 1ps;
   class packet;
+    longint unsigned ticket;
+    int unsigned epoch;
+    bit needs_reply;
     bit [63:0] address;
     bit [31:0] id,meta,code;
     bit write;
@@ -30,6 +33,21 @@ interface hyperbus_responder_if  (
   mailbox #(packet) replies=new();
   bit blocking_reply=0;
   bit running=0;
+  typedef bit [63:0] policy_key_t;
+  packet by_key[policy_key_t][$];
+  function automatic void post_key(input policy_key_t k,input packet response);
+    packet snapshot;
+    if(response==null) $fatal(1,"Null response policy");
+    snapshot=new response;
+    by_key[k].push_back(snapshot);
+  endfunction
+  function automatic bit take_key(input policy_key_t k,output packet response);
+    if(!by_key.exists(k)) return 0;
+    response=by_key[k].pop_front();
+    if(!by_key[k].size()) by_key.delete(k);
+    return 1;
+  endfunction
+  bit flush_on_reset=0;
   int unsigned reset_epoch=0;
   task automatic next_reply(output packet p);
     if(blocking_reply) replies.get(p);
@@ -79,6 +97,10 @@ interface hyperbus_responder_if  (
         rwds_oe=1; rwds_out=extra;
         for(int i=5;i>=0;i--) begin @(ck); ca[8*i+:8]=dq_in; end
         q.write=!ca[47]; q.address={ca[44:16],ca[2:0]}; q.meta=ca[47:45];
+        if(!mapped && !q.write) begin
+          packet match;
+          if(take_key({ca[46],q.address[31:0]},match)) r=match;
+        end
         rwds_oe=0; rwds_out=0;
         cycles=(ca[46] && q.write)?0:latency*(extra?2:1)-3;
         repeat(2*cycles) @(ck);
@@ -119,7 +141,7 @@ interface hyperbus_responder_if  (
       @(posedge cs_n);
     join_any
     disable fork;
-    idle(); requests.put(q);
+    idle(); notify_request(q);
   endtask
 
   task automatic serve();
@@ -135,6 +157,25 @@ interface hyperbus_responder_if  (
       disable fork;
       idle();
       reset_epoch++;
+      if(flush_on_reset) discard_queued();
     end
   endtask
+
+  longint unsigned last_ticket=0;
+  task automatic notify_request(input packet q,input bit reactive=0);
+    packet snapshot;
+    last_ticket++;
+    q.ticket=last_ticket; q.epoch=reset_epoch;
+    q.needs_reply=reactive;
+    snapshot=new q;
+
+    requests.put(snapshot);
+  endtask
+  function automatic void discard_queued();
+    packet old;
+    by_key.delete();
+    while(requests.try_get(old)) begin end
+    while(replies.try_get(old)) begin end
+
+  endfunction
 endinterface
