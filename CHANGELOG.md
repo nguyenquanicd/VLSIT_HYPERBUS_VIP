@@ -89,3 +89,7 @@ Use [train_lane_consensus](spec/lane_consensus.md) for repeated multi-region rea
 ## Mapped burst visibility
 
 See [capacity and deferred writes](spec/burst_commit.md) for full-width address checks and optional CS-level commit.
+
+## Strided bursts
+
+See [Transfer strided HyperRAM rows with adaptive segment budgets](spec/strided_burst.md). Runtime qualification remains NOT_RUN.

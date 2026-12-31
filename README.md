@@ -96,3 +96,7 @@ See the [property inventory](spec/pin_checks.md) for strict_pins configuration, 
 ## Mapped burst visibility
 
 See [capacity and deferred writes](spec/burst_commit.md) for full-width address checks and optional CS-level commit.
+
+## Strided bursts
+
+See [Transfer strided HyperRAM rows with adaptive segment budgets](spec/strided_burst.md). Runtime qualification remains NOT_RUN.

@@ -635,6 +635,22 @@ task automatic hyperram_wake(output int unsigned status);
   if(rst_n!==1) begin idle(); status=3; end
 endtask
 
+task automatic cs_budget(input bit rd,input time max_cs,inout int unsigned max_ck,
+    output int unsigned status);
+  status=1;
+  if(max_cs) begin
+    realtime start_edge,period_ns,cycles;
+    // The CA and payload each use four reference ticks per CK.
+    // Reserve one setup tick and all four final read sampling ticks.
+    tick(); start_edge=$realtime; tick(); period_ns=$realtime-start_edge;
+    if(period_ns<=0 || rst_n!==1) return;
+    cycles=$floor((real'(max_cs)/period_ns-(rd?5.0:1.0))/4.0);
+    if(cycles<=2*hyperram64_pkg::latency_of(active_cr0)) return;
+    if(cycles<2147483647.0 && (!max_ck || cycles<max_ck)) max_ck=int'(cycles);
+  end
+  status=0;
+endtask
+
 task automatic configured_burst(input bit rd,input bit [32:0] start_byte,
     input bit linear,input int unsigned max_ck,recovery_ticks,input time max_cs,input bit high_byte_first,
     inout logic [7:0] bytes[$],input bit enables[$],
@@ -648,17 +664,72 @@ task automatic configured_burst(input bit rd,input bit [32:0] start_byte,
   wrap=hyperram64_pkg::wrap_of(active_cr0);
   count=(64'(bytes.size())+start_byte[0]+1)/2;
   if(span_word(start_byte>>1,count-1,burst_mode,wrap)>=64'h400000) return;
-  if(max_cs) begin
-    realtime start_edge,period_ns,cycles;
-    // The CA and payload each use four reference ticks per CK.
-    // Reserve one setup tick and all four final read sampling ticks.
-    tick(); start_edge=$realtime; tick(); period_ns=$realtime-start_edge;
-    if(period_ns<=0 || rst_n!==1) return;
-    cycles=$floor((real'(max_cs)/period_ns-(rd?5.0:1.0))/4.0);
-    if(cycles<=2*hyperram64_pkg::latency_of(active_cr0)) return;
-    if(cycles<2147483647.0 && (!max_ck || cycles<max_ck)) max_ck=int'(cycles);
-  end
+  cs_budget(rd,max_cs,max_ck,status);
+  if(status) return;
   byte_burst(rd,start_byte,burst_mode,wrap,hyperram64_pkg::latency_of(active_cr0),
              !active_cr0[3],max_ck,recovery_ticks,high_byte_first,
              bytes,enables,effective,chunks,completed,status);
+endtask
+
+// HyperRAM64 rows share the CR0 timing profile but each row starts a fresh CA.
+task automatic strided_burst(input bit rd,input bit [32:0] start_byte,
+    input int signed pitch,input int unsigned row_bytes,input bit linear,
+    input int unsigned max_ck,recovery_ticks,input time max_cs,
+    input bit high_byte_first,adapt,input int unsigned region_words,
+    inout logic [7:0] bytes[$],input bit enables[$],
+    output bit [31:0] effective[$],output int unsigned chunks[$],initial_cycles[$],
+    output int unsigned row_offsets[$],output int unsigned completed,status);
+  int unsigned rows,burst_mode,wrap,latency,rc;
+  longint signed addr;
+  bit variable_latency;
+  effective.delete(); chunks.delete(); initial_cycles.delete(); row_offsets.delete();
+  status=1; completed=0;
+  if(!active_cr0[15] || !bytes.size() || !row_bytes || start_byte>=33'h800000) return;
+  if(bytes.size()%row_bytes || (enables.size() && (rd || enables.size()!=bytes.size()))) return;
+  rows=bytes.size()/row_bytes;
+  if(rows>=32'h7fffffff) return;
+  if(!rd) foreach(bytes[i])
+    if((!enables.size() || enables[i]) && $isunknown(bytes[i])) return;
+  burst_mode=linear?0:(active_cr0[2]?1:2);
+  wrap=hyperram64_pkg::wrap_of(active_cr0);
+  latency=hyperram64_pkg::latency_of(active_cr0);
+  variable_latency=!active_cr0[3];
+  if(max_ck && max_ck<=2*latency) return;
+  // Check both ends of every row before any write. Wrap windows divide capacity.
+  addr=start_byte;
+  for(int r=0;r<rows;r++) begin
+    longint unsigned count;
+    if(addr<0 || addr>=64'sh800000) return;
+    count=(64'(row_bytes)+addr[0]+1)/2;
+    if(span_word(addr>>1,count-1,burst_mode,wrap)>=64'h400000) return;
+    addr+=longint'(pitch);
+  end
+  cs_budget(rd,max_cs,max_ck,rc);
+  if(rc || rst_n!==1) return;
+  addr=start_byte;
+  row_offsets.push_back(0);
+  for(int r=0;r<rows;r++) begin
+    logic [7:0] buf_q[$];
+    bit mask_q[$];
+    bit [31:0] addresses[$];
+    int unsigned sizes[$],cycles[$],done;
+    for(int j=0;j<row_bytes;j++) begin
+      buf_q.push_back(bytes[completed+j]);
+      if(enables.size()) mask_q.push_back(enables[completed+j]);
+    end
+    planned_burst(rd,addr[32:0],burst_mode,wrap,latency,variable_latency,
+                  max_ck,recovery_ticks,high_byte_first,adapt,region_words,
+                  buf_q,mask_q,addresses,sizes,cycles,done,rc);
+    if(rd) for(int j=0;j<done;j++) bytes[completed+j]=buf_q[j];
+    completed+=done;
+    foreach(addresses[j]) effective.push_back(addresses[j]);
+    foreach(sizes[j]) begin
+      chunks.push_back(sizes[j]); initial_cycles.push_back(cycles[j]);
+    end
+    row_offsets.push_back(chunks.size());
+    if(rc) begin status=rc; return; end
+    addr+=longint'(pitch);
+    if(r+1<rows) repeat(recovery_ticks) tick();
+  end
+  status=0;
 endtask

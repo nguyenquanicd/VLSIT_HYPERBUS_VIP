@@ -47,3 +47,7 @@ Register and configured burst status 1 indicates invalid input or an unavailable
 ## Memory regions and latency
 
 See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.
+
+## Strided bursts
+
+See [Transfer strided HyperRAM rows with adaptive segment budgets](strided_burst.md). Runtime qualification remains NOT_RUN.

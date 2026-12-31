@@ -34,3 +34,7 @@ The example was compiled statically. Functional qualification remains pending.
 ## Mapped burst visibility
 
 See [capacity and deferred writes](burst_commit.md) for full-width address checks and optional CS-level commit.
+
+## Strided bursts
+
+See [Transfer strided HyperRAM rows with adaptive segment budgets](strided_burst.md). Runtime qualification remains NOT_RUN.
