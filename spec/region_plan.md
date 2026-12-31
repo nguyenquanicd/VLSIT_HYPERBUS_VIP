@@ -42,3 +42,7 @@ See [Transfer strided HyperRAM rows with adaptive segment budgets](strided_burst
 ## Mixed byte spans
 
 See [Execute mixed HyperRAM byte spans under one controller grant](span_list.md). Runtime qualification remains NOT_RUN.
+
+## Initial RWDS schedule
+
+See [Schedule HyperBus initial RWDS latency indications by chip selection](rwds_schedule.md). Runtime qualification remains NOT_RUN.

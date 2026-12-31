@@ -6,6 +6,7 @@ package hyperbus_responder_pkg;
     int unsigned epoch;
     bit needs_reply;
     bit deferred_write,rolled_back;
+    bit rwds_initial_extra,rwds_schedule_used;
     longint unsigned rejected_address;
     int unsigned committed_words;
     bit [63:0] address;
@@ -59,6 +60,18 @@ interface hyperbus_responder_if  (
 
   int unsigned latency=6,refresh_interval=0,accesses=0;
   bit fixed_latency;
+  bit rwds_schedule[$];
+
+  function automatic bit queue_rwds(input logic extra[$]);
+    if(!extra.size() || 64'(rwds_schedule.size())+extra.size()>32'h7fffffff) return 0;
+    foreach(extra[i]) if($isunknown(extra[i])) return 0;
+    foreach(extra[i]) rwds_schedule.push_back(extra[i]);
+    return 1;
+  endfunction
+
+  function automatic int unsigned pending_rwds();
+    return rwds_schedule.size();
+  endfunction
   realtime skew_ns=0.1;
   bit mapped=0,hybrid=0;
   int unsigned wrap_words=16;
@@ -163,11 +176,19 @@ interface hyperbus_responder_if  (
         logic [47:0] ca;
         int cycles;
         bit extra;
-        extra=fixed_latency || r.code[0] || (refresh_interval!=0 && ++accesses%refresh_interval==0);
-        if(hyperram64 && $realtime>=next_refresh_ns) begin
-          extra=1;
-          next_refresh_ns=$realtime+refresh_ns(reg_words[CR1],nominal_refresh_ns);
+        if(rwds_schedule.size()) begin
+          bit requested_extra;
+          requested_extra=rwds_schedule.pop_front();
+          extra=fixed_latency || requested_extra;
+          q.rwds_schedule_used=1;
+        end else begin
+          extra=fixed_latency || r.code[0] || (refresh_interval!=0 && ++accesses%refresh_interval==0);
+          if(hyperram64 && $realtime>=next_refresh_ns) begin
+            extra=1;
+            next_refresh_ns=$realtime+refresh_ns(reg_words[CR1],nominal_refresh_ns);
+          end
         end
+        q.rwds_initial_extra=extra;
         rwds_oe=1; rwds_out=extra;
         for(int i=5;i>=0;i--) begin @(ck); ca[8*i+:8]=dq_in; end
         ca_done=1;
@@ -318,7 +339,7 @@ interface hyperbus_responder_if  (
   endtask
   function automatic void discard_queued();
     packet old;
-    by_key.delete();
+    by_key.delete(); rwds_schedule.delete();
     while(requests.try_get(old)) begin end
     while(replies.try_get(old)) begin end
 

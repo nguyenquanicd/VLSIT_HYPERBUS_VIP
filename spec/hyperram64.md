@@ -51,3 +51,7 @@ See [segment planning](region_plan.md) for adaptive RWDS timing, address boundar
 ## Strided bursts
 
 See [Transfer strided HyperRAM rows with adaptive segment budgets](strided_burst.md). Runtime qualification remains NOT_RUN.
+
+## Initial RWDS schedule
+
+See [Schedule HyperBus initial RWDS latency indications by chip selection](rwds_schedule.md). Runtime qualification remains NOT_RUN.

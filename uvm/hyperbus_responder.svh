@@ -21,6 +21,12 @@ class hyperbus_responder extends uvm_component;
   function void post_key(input bit [63:0] k,input hyperbus_responder_pkg::packet response);
     vif.post_key(k,response);
   endfunction
+  function bit queue_rwds(input logic extra[$]);
+    return vif.queue_rwds(extra);
+  endfunction
+  function int unsigned pending_rwds();
+    return vif.pending_rwds();
+  endfunction
   task run_phase(uvm_phase phase);
     hyperbus_responder_pkg::packet p;
     fork

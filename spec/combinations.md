@@ -52,3 +52,7 @@ See [Sample HyperBus reads on RWDS with independent passive DQ lane delays](pass
 ## Mixed byte spans
 
 See [Execute mixed HyperRAM byte spans under one controller grant](span_list.md). Runtime qualification remains NOT_RUN.
+
+## Initial RWDS schedule
+
+See [Schedule HyperBus initial RWDS latency indications by chip selection](rwds_schedule.md). Runtime qualification remains NOT_RUN.

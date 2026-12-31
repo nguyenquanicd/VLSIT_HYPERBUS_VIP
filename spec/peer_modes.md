@@ -31,3 +31,7 @@ See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst sett
 ## Memory regions and latency
 
 See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.
+
+## Initial RWDS schedule
+
+See [Schedule HyperBus initial RWDS latency indications by chip selection](rwds_schedule.md). Runtime qualification remains NOT_RUN.
