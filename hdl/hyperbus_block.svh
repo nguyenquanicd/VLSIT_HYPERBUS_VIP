@@ -741,7 +741,8 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
     input bit high_byte_first,adapt,input int unsigned region_words,
     inout logic [7:0] bytes[$],input bit enables[$],
     output bit [31:0] effective[$],output int unsigned chunks[$],initial_cycles[$],
-    output int unsigned span_offsets[$],span_completed[$],output int unsigned completed,status);
+    output int unsigned span_offsets[$],span_completed[$],output int unsigned completed,status,
+    input int unsigned span_max_ck[$]={},span_region_words[$]={});
   int unsigned latency,wrap,read_cap,write_cap,rc;
   longint unsigned offset;
   bit variable_latency,has_read,has_write;
@@ -751,10 +752,15 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
   if(!active_cr0[15] || !starts.size() || !bytes.size() ||
      lengths.size()!=starts.size() || reads.size()!=starts.size() ||
      linear.size()!=starts.size() || (enables.size() && enables.size()!=bytes.size())) return;
+  if((span_max_ck.size() && span_max_ck.size()!=starts.size()) ||
+     (span_region_words.size() && span_region_words.size()!=starts.size())) return;
+  foreach(span_region_words[i]) if($isunknown(span_region_words[i])) return;
   wrap=hyperram64_pkg::wrap_of(active_cr0);
   latency=hyperram64_pkg::latency_of(active_cr0);
   variable_latency=!active_cr0[3];
   if(max_ck && max_ck<=2*latency) return;
+  foreach(span_max_ck[i])
+    if($isunknown(span_max_ck[i]) || (span_max_ck[i] && span_max_ck[i]<=2*latency)) return;
   offset=0; has_read=0; has_write=0;
   foreach(starts[i]) begin
     int unsigned mode;
@@ -787,12 +793,16 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
     logic [7:0] buf_q[$];
     bit mask_q[$];
     bit [31:0] addresses[$];
-    int unsigned sizes[$],cycles[$],done,mode;
+    int unsigned sizes[$],cycles[$],done,mode,cap,boundary;
     mode=linear[i]?0:(active_cr0[2]?1:2);
     buf_q=bytes[offset:offset+lengths[i]-1];
     if(!reads[i] && enables.size()) mask_q=enables[offset:offset+lengths[i]-1];
+    cap=reads[i]?read_cap:write_cap;
+    if(span_max_ck.size() && span_max_ck[i] && (!cap || span_max_ck[i]<cap))
+      cap=span_max_ck[i];
+    boundary=span_region_words.size()?span_region_words[i]:region_words;
     planned_burst(reads[i],starts[i],mode,wrap,latency,variable_latency,
-                  reads[i]?read_cap:write_cap,recovery_ticks,high_byte_first,adapt,region_words,
+                  cap,recovery_ticks,high_byte_first,adapt,boundary,
                   buf_q,mask_q,addresses,sizes,cycles,done,rc);
     if(reads[i]) for(int j=0;j<done;j++) bytes[offset+j]=buf_q[j];
     completed+=done;

@@ -28,3 +28,7 @@ The example performs a masked write, reads the same address back and finishes wi
 
 
 Runtime qualification remains NOT_RUN.
+
+## Per-span transfer limits
+
+See [Apply per-span limits inside mixed HyperBus transfers](span_limits.md). Runtime qualification remains NOT_RUN.

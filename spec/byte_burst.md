@@ -50,3 +50,7 @@ See [segment planning](region_plan.md) for adaptive RWDS timing, address boundar
 ## Mixed byte spans
 
 See [Execute mixed HyperRAM byte spans under one controller grant](span_list.md). Runtime qualification remains NOT_RUN.
+
+## Per-span transfer limits
+
+See [Apply per-span limits inside mixed HyperBus transfers](span_limits.md). Runtime qualification remains NOT_RUN.

@@ -802,6 +802,7 @@ class hyperbus_span_list_cmd extends hyperbus_service_item;
   int unsigned p_initial_cycles[$]; // output
   int unsigned p_span_offsets[$]; // output
   int unsigned p_span_completed[$]; // output
+  int unsigned p_span_max_ck[$],p_span_region_words[$];
   int unsigned p_completed; // output
   int unsigned p_status; // output
   function new(string name="hyperbus_span_list_cmd");
@@ -821,6 +822,7 @@ class hyperbus_span_list_cmd extends hyperbus_service_item;
     p_high_byte_first=src.p_high_byte_first;
     p_adapt=src.p_adapt;
     p_region_words=src.p_region_words;
+    p_span_max_ck=src.p_span_max_ck; p_span_region_words=src.p_span_region_words;
     p_bytes=src.p_bytes;
     p_enables=src.p_enables;
     p_effective=src.p_effective;
@@ -843,7 +845,8 @@ class hyperbus_span_list_cmd extends hyperbus_service_item;
     if(p_max_cs!==other.p_max_cs) return 0;
     if(p_high_byte_first!==other.p_high_byte_first) return 0;
     if(p_adapt!==other.p_adapt) return 0;
-    if(p_region_words!==other.p_region_words) return 0;
+    if(p_region_words!==other.p_region_words || p_span_max_ck!==other.p_span_max_ck ||
+       p_span_region_words!==other.p_span_region_words) return 0;
     if(p_bytes!==other.p_bytes) return 0;
     if(p_enables!==other.p_enables) return 0;
     if(p_effective!==other.p_effective) return 0;
@@ -874,7 +877,7 @@ class hyperbus_span_list_cmd extends hyperbus_service_item;
       p_span_offsets,
       p_span_completed,
       p_completed,
-      p_status);
+      p_status,p_span_max_ck,p_span_region_words);
     status=p_status;
   endtask
 endclass

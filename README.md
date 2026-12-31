@@ -112,3 +112,7 @@ See [Execute mixed HyperRAM byte spans under one controller grant](spec/span_lis
 ## Initial RWDS schedule
 
 See [Schedule HyperBus initial RWDS latency indications by chip selection](spec/rwds_schedule.md). Runtime qualification remains NOT_RUN.
+
+## Per-span transfer limits
+
+See [Apply per-span limits inside mixed HyperBus transfers](spec/span_limits.md). Runtime qualification remains NOT_RUN.
