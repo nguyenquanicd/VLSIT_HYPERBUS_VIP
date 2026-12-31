@@ -36,3 +36,7 @@ endtask
 ~~~
 
 The passive pin monitor samples at its own clock. Its raw records can differ from calibrated reads when lanes have skew. Blind consensus remains available when no reference exists. It cannot distinguish consistent wrong samples from correct data. Runtime qualification is pending.
+
+## Independent DQ training with unknown data
+
+Use [train_lane_consensus](lane_consensus.md) for repeated multi-region reads, lane-specific majority selection and combined readback.

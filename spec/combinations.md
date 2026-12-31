@@ -6,7 +6,7 @@ Call train_consensus(base,length,latency,taps,attempts,budget,selected,learned) 
 
 ## Integration
 
-Use train_lanes with known bursts for per-DQ delays or train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors.
+Use train_lanes with known bursts or train_lane_consensus with unknown bursts for per-DQ delays. Use train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors.
 
 Use sim/hyperbus_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
 
@@ -32,3 +32,7 @@ See [bounded bursts, effective addresses and RWDS masks](byte_burst.md).
 ## Memory regions and latency
 
 See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.
+
+## Independent DQ training with unknown data
+
+Use [train_lane_consensus](lane_consensus.md) for repeated multi-region reads, lane-specific majority selection and combined readback.

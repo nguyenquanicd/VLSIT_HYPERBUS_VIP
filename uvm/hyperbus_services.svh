@@ -602,3 +602,85 @@ class hyperbus_planned_burst_cmd extends hyperbus_service_item;
   endtask
 endclass
 typedef hyperbus_service_seq #(hyperbus_planned_burst_cmd) hyperbus_planned_burst_seq;
+
+
+class hyperbus_train_lane_consensus_cmd extends hyperbus_service_item;
+  `uvm_object_utils(hyperbus_train_lane_consensus_cmd)
+  bit [31:0] p_addresses[$]; // input
+  int unsigned p_lengths[$]; // input
+  int unsigned p_latency; // input
+  int unsigned p_taps; // input
+  int unsigned p_attempts; // input
+  int unsigned p_budget; // input
+  int unsigned p_min_span; // input
+  bit p_variable_latency; // input
+  bit [7:0] p_pass_masks[$]; // output
+  int p_selected[$]; // output
+  int unsigned p_spans[$]; // output
+  logic [15:0] p_learned[$]; // output
+  int unsigned p_eligible[$]; // output
+  int unsigned p_votes[$]; // output
+  int unsigned p_status; // output
+  function new(string name="hyperbus_train_lane_consensus_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    hyperbus_train_lane_consensus_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addresses=src.p_addresses;
+    p_lengths=src.p_lengths;
+    p_latency=src.p_latency;
+    p_taps=src.p_taps;
+    p_attempts=src.p_attempts;
+    p_budget=src.p_budget;
+    p_min_span=src.p_min_span;
+    p_variable_latency=src.p_variable_latency;
+    p_pass_masks=src.p_pass_masks;
+    p_selected=src.p_selected;
+    p_spans=src.p_spans;
+    p_learned=src.p_learned;
+    p_eligible=src.p_eligible;
+    p_votes=src.p_votes;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    hyperbus_train_lane_consensus_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_addresses!==other.p_addresses) return 0;
+    if(p_lengths!==other.p_lengths) return 0;
+    if(p_latency!==other.p_latency) return 0;
+    if(p_taps!==other.p_taps) return 0;
+    if(p_attempts!==other.p_attempts) return 0;
+    if(p_budget!==other.p_budget) return 0;
+    if(p_min_span!==other.p_min_span) return 0;
+    if(p_variable_latency!==other.p_variable_latency) return 0;
+    if(p_pass_masks!==other.p_pass_masks) return 0;
+    if(p_selected!==other.p_selected) return 0;
+    if(p_spans!==other.p_spans) return 0;
+    if(p_learned!==other.p_learned) return 0;
+    if(p_eligible!==other.p_eligible) return 0;
+    if(p_votes!==other.p_votes) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.train_lane_consensus(p_addresses,
+      p_lengths,
+      p_latency,
+      p_taps,
+      p_attempts,
+      p_budget,
+      p_min_span,
+      p_variable_latency,
+      p_pass_masks,
+      p_selected,
+      p_spans,
+      p_learned,
+      p_eligible,
+      p_votes,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_train_lane_consensus_cmd) hyperbus_train_lane_consensus_seq;

@@ -26,7 +26,7 @@ Target CA decode, programmable refresh latency, DDR read strobes and masked writ
 
 Use make_ca on the controller. Supply a measured delay pass map to center_tap. It returns -1 if there is no passing tap.
 
-**Current limits** — Use train_lanes with known bursts for per-DQ delays or train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors.
+**Current limits** — Use train_lanes with known bursts or train_lane_consensus with unknown bursts for per-DQ delays. Use train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors.
 
 
 ## Extended profile
@@ -84,3 +84,7 @@ See [single-die HyperRAM](spec/hyperram64.md) for register-driven latency, burst
 ## Memory regions and latency
 
 See [segment planning](spec/region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.
+
+## Independent DQ training with unknown data
+
+Use [train_lane_consensus](spec/lane_consensus.md) for repeated multi-region reads, lane-specific majority selection and combined readback.

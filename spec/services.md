@@ -48,3 +48,7 @@ See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst sett
 ## Memory regions and latency
 
 See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.
+
+## Independent DQ training with unknown data
+
+Use [train_lane_consensus](lane_consensus.md) for repeated multi-region reads, lane-specific majority selection and combined readback.

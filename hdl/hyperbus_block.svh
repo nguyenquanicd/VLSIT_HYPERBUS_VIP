@@ -300,10 +300,41 @@ task automatic train_lanes(input bit [31:0] addresses[$],input int unsigned leng
     input logic [15:0] expected[$],input int unsigned latency,taps,attempts,budget,min_span,
     input bit variable_latency,output bit [7:0] pass_masks[$],
     output int selected[$],output int unsigned spans[$],output int unsigned status);
+  logic [15:0] ignored[$];
+  int unsigned eligible[$],votes[$];
+  lane_sweep(addresses,lengths,expected,latency,taps,attempts,budget,min_span,
+             variable_latency,pass_masks,selected,spans,status,0,ignored,eligible,votes);
+endtask
+
+task automatic train_lane_consensus(input bit [31:0] addresses[$],input int unsigned lengths[$],
+    input int unsigned latency,taps,attempts,budget,min_span,input bit variable_latency,
+    output bit [7:0] pass_masks[$],output int selected[$],output int unsigned spans[$],
+    output logic [15:0] learned[$],output int unsigned eligible[$],votes[$],status);
+  logic [15:0] empty_image[$];
+  lane_sweep(addresses,lengths,empty_image,latency,taps,attempts,budget,min_span,
+             variable_latency,pass_masks,selected,spans,status,1,learned,eligible,votes);
+endtask
+
+function automatic bit same_dq(const ref logic [15:0] a[$],b[$],input int lane);
+  if(a.size()!=b.size()) return 0;
+  foreach(a[j]) if(a[j][lane]!==b[j][lane] || a[j][8+lane]!==b[j][8+lane]) return 0;
+  return 1;
+endfunction
+
+task automatic lane_sweep(input bit [31:0] addresses[$],input int unsigned lengths[$],
+    input logic [15:0] expected[$],input int unsigned latency,taps,attempts,budget,min_span,
+    input bit variable_latency,output bit [7:0] pass_masks[$],
+    output int selected[$],output int unsigned spans[$],output int unsigned status,
+    input bit blind,output logic [15:0] learned[$],output int unsigned eligible[$],votes[$]);
   realtime delays[8],start_time,spacing;
+  typedef logic [15:0] image_t[$];
+  image_t samples[],reference_image;
+  bit [7:0] stable[];
+  int winner[8],balance[8];
   longint unsigned total;
   logic [15:0] highs,lows;
   bit [7:0] passing;
+  learned.delete(); eligible.delete(); votes.delete();
   status=1; pass_masks.delete(); selected.delete(); spans.delete();
   if(!addresses.size() || lengths.size()!=addresses.size() || latency<3 ||
      !attempts || !budget || !min_span || min_span>taps || taps<2 ||
@@ -313,13 +344,17 @@ task automatic train_lanes(input bit [31:0] addresses[$],input int unsigned leng
     if(!lengths[i] || 64'(addresses[i])+lengths[i]>64'h100000000) return;
     total+=lengths[i];
   end
-  if(total!=expected.size()) return;
+  if(blind) begin
+    if(total<2 || total>32'h7fffffff || attempts<2 || taps<3 || min_span<2) return;
+    samples=new[taps]; stable=new[taps];
+  end else if(total!=expected.size()) return;
   foreach(expected[i]) begin
     if($isunknown(expected[i])) return;
     highs|=expected[i]; lows|=~expected[i];
   end
   // Both voltage levels must be represented for each lane on both edges.
-  if(!(&highs && &lows)) return;
+  if(!blind && !(&highs && &lows)) return;
+  reference_image=expected;
   tick(); start_time=$realtime; tick(); spacing=2*($realtime-start_time)/taps;
   if(spacing<0.001) return;
   for(int tap=0;tap<=taps;tap++) begin
@@ -327,6 +362,35 @@ task automatic train_lanes(input bit [31:0] addresses[$],input int unsigned leng
     else begin
       bit viable;
       viable=1;
+      if(blind) begin
+        repeat(taps) pass_masks.push_back(0);
+        repeat(int'(total)) reference_image.push_back(0);
+        for(int k=0;k<8;k++) begin
+          int good,count;
+          good=0; count=0; balance[k]=0; winner[k]=0;
+          // Candidate cancellation followed by an exact vote count.
+          foreach(stable[j]) if(stable[j][k]) begin
+            good++;
+            if(!balance[k]) begin winner[k]=j; balance[k]=1; end
+            else if(same_dq(samples[j],samples[winner[k]],k)) balance[k]++;
+            else balance[k]--;
+          end
+          foreach(stable[j]) if(stable[j][k]) begin
+            if(same_dq(samples[j],samples[winner[k]],k)) begin
+              count++; pass_masks[j][k]=1;
+            end
+          end
+          eligible.push_back(good);
+          votes.push_back(count);
+          if(count<2 || count<=good/2) begin
+            foreach(pass_masks[j]) pass_masks[j][k]=0;
+            viable=0;
+          end else foreach(reference_image[j]) begin
+            reference_image[j][k]=samples[winner[k]][j][k];
+            reference_image[j][8+k]=samples[winner[k]][j][8+k];
+          end
+        end
+      end
       for(int k=0;k<8;k++) begin
         int unsigned run,best;
         int midpoint;
@@ -342,7 +406,7 @@ task automatic train_lanes(input bit [31:0] addresses[$],input int unsigned leng
       if(!viable) begin status=2; return; end
     end
     passing='1;
-    repeat(attempts) begin
+    for(int trial=0;trial<attempts;trial++) begin
       int offset;
       offset=0;
       foreach(addresses[i]) begin
@@ -367,18 +431,32 @@ task automatic train_lanes(input bit [31:0] addresses[$],input int unsigned leng
         if(!done || rc || rst_n!==1) begin
           idle(); status=3; return;
         end
-        foreach(values[j]) for(int k=0;k<8;k++) begin
-          if(values[j][k]!==expected[offset+j][k] ||
-             values[j][8+k]!==expected[offset+j][8+k]) passing[k]=0;
+        foreach(values[j]) begin
+          logic [15:0] target;
+          if(blind && tap<taps) begin
+            if(!trial) samples[tap].push_back(values[j][15:0]);
+            target=samples[tap][offset+j];
+          end else target=reference_image[offset+j];
+          for(int k=0;k<8;k++) begin
+            if($isunknown({values[j][k],values[j][8+k]}) ||
+               values[j][k]!==target[k] || values[j][8+k]!==target[8+k]) passing[k]=0;
+          end
         end
         offset+=lengths[i];
         repeat(2) tick();
       end
     end
-    if(tap<taps) pass_masks.push_back(passing);
+    if(blind && tap<taps) begin
+      highs=0; lows=0;
+      for(int j=0;j<samples[tap].size();j++) begin
+        highs|=samples[tap][j]; lows|=~samples[tap][j];
+      end
+      stable[tap]=passing & highs[15:8] & highs[7:0] & lows[15:8] & lows[7:0];
+    end else if(tap<taps) pass_masks.push_back(passing);
     else if(!(&passing)) begin status=4; return; end
   end
   if(rst_n!==1) begin status=3; return; end
+  if(blind) learned=reference_image;
   lane_delay_ns=delays; use_lane_delays=1; status=0;
 endtask
 

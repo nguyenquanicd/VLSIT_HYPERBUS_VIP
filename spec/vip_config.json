@@ -3,7 +3,7 @@
   "tag": "hyperbus",
   "protocol": "HyperBus",
   "scope": "Multiword DDR CA, masked writes, register write bypass, RWDS latency selection and read edge sampling",
-  "deferred": "Use train_lanes with known bursts for per-DQ delays or train_rom for a shared tap. Blind consensus requires stable data and can accept repeated errors.",
+  "deferred": "Use train_lanes with known data or train_lane_consensus for stable unknown data. Repeated errors can form a false majority.",
   "outputs": {
     "cs_n": 1,
     "ck": 1,
@@ -69,9 +69,11 @@
     "hyperbus_hyperram_register_seq",
     "hyperbus_hyperram_wake_seq",
     "hyperbus_configured_burst_seq",
-    "hyperbus_planned_burst_seq"
+    "hyperbus_planned_burst_seq",
+    "hyperbus_train_lane_consensus_seq"
   ],
   "monitor_extension": "Command and byte-pair framing",
   "responder_api": "post_key",
-  "responder_policy": "Address-specific read data"
+  "responder_policy": "Address-specific read data",
+  "lane_consensus": "Multi-region DDR majority per DQ with combined readback and per-lane vote counts"
 }
