@@ -40,3 +40,7 @@ The passive pin monitor samples at its own clock. Its raw records can differ fro
 ## Independent DQ training with unknown data
 
 Use [train_lane_consensus](lane_consensus.md) for repeated multi-region reads, lane-specific majority selection and combined readback.
+
+## Passive lane timing
+
+See [Sample HyperBus reads on RWDS with independent passive DQ lane delays](passive_lanes.md). Runtime qualification remains NOT_RUN.

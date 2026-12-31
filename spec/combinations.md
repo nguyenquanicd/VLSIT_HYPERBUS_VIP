@@ -44,3 +44,7 @@ See [capacity and deferred writes](burst_commit.md) for full-width address check
 ## Strided bursts
 
 See [Transfer strided HyperRAM rows with adaptive segment budgets](strided_burst.md). Runtime qualification remains NOT_RUN.
+
+## Passive lane timing
+
+See [Sample HyperBus reads on RWDS with independent passive DQ lane delays](passive_lanes.md). Runtime qualification remains NOT_RUN.

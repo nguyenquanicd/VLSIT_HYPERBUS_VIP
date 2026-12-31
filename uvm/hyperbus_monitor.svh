@@ -14,6 +14,9 @@ class hyperbus_transfer extends uvm_sequence_item;
   logic [1:0] masks[$];
   logic [31:0] effective[$];
   int unsigned ck_edges;
+  bit timed_read;
+  int unsigned payload_edges,strobe_count;
+  bit [7:0] late_lanes,unknown_lanes;
   string reason;
   `uvm_object_utils(hyperbus_transfer)
   virtual function void do_copy(uvm_object rhs);
@@ -28,6 +31,9 @@ class hyperbus_transfer extends uvm_sequence_item;
     aborted_by_reset=source.aborted_by_reset;
     malformed=source.malformed;
     start_cycle=source.start_cycle;
+    timed_read=source.timed_read; payload_edges=source.payload_edges;
+    strobe_count=source.strobe_count;
+    late_lanes=source.late_lanes; unknown_lanes=source.unknown_lanes;
     words=source.words;
     ca=source.ca;
     address=source.address;
@@ -42,6 +48,9 @@ class hyperbus_transfer extends uvm_sequence_item;
   virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
     hyperbus_transfer other;
     if(!$cast(other,rhs) || other==null) return 0;
+    if(timed_read!=other.timed_read || payload_edges!=other.payload_edges ||
+       strobe_count!=other.strobe_count || late_lanes!=other.late_lanes ||
+       unknown_lanes!=other.unknown_lanes) return 0;
     if(words!==other.words) return 0;
     if(ca!==other.ca) return 0;
     if(address!==other.address) return 0;
@@ -69,6 +78,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     text={text,$sformatf(" extra_latency=%0h",extra_latency)};
     text={text,$sformatf(" ck_edges=%0d effective=%p",ck_edges,effective)};
     foreach(masks[i]) text={text,$sformatf(" masks[%0d]=%0h",i,masks[i])};
+    text={text,$sformatf(" timed_read=%b payload_edges=%0d strobes=%0d late=%h unknown=%h",
+      timed_read,payload_edges,strobe_count,late_lanes,unknown_lanes)};
     text={text," ",reason};
     return text;
   endfunction
@@ -89,6 +100,11 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("ck_edges",ck_edges,32,UVM_DEC);
     foreach(effective[i]) recorder.record_field($sformatf("effective[%0d]",i),effective[i],32,UVM_HEX);
     foreach(masks[i]) recorder.record_field($sformatf("masks[%0d]",i),masks[i],$bits(masks[i]),UVM_HEX);
+    recorder.record_field("timed_read",timed_read,1,UVM_BIN);
+    recorder.record_field("strobe_count",strobe_count,32,UVM_DEC);
+    recorder.record_field("payload_edges",payload_edges,32,UVM_DEC);
+    recorder.record_field("late_lanes",late_lanes,8,UVM_HEX);
+    recorder.record_field("unknown_lanes",unknown_lanes,8,UVM_HEX);
     recorder.record_string("reason",reason);
   endfunction
   function new(string name="hyperbus_transfer");
@@ -152,11 +168,13 @@ class hyperbus_monitor extends uvm_monitor;
     internal_ap=new("internal_ap",this);
     outstanding_ap=new("outstanding_ap",this); samples=new("samples",this);
   endfunction
+  bit wait_for_cs_high;
   task run_phase(uvm_phase phase);
     hyperbus_sample pkt;
     current_phase=phase;
     if(cfg.drain_time_ns) phase.phase_done.set_drain_time(this,cfg.drain_time_ns*1ns);
     flush_decoder();
+    fork watch_strobes(); join_none
     forever begin
       @(cfg.vif.mon);
       cycle_count++;
@@ -171,7 +189,7 @@ class hyperbus_monitor extends uvm_monitor;
       in_reset=0;
       if(cfg.decode_limit && active_items.size() &&
          cycle_count-active_items[0].start_cycle>=cfg.decode_limit)
-        terminate_partial(0,"timeout");
+        begin terminate_partial(0,"timeout"); wait_for_cs_high=1; end
       pkt=hyperbus_sample::type_id::create("pkt");
       pkt.stamp=$time;
       pkt.cs_n=cfg.vif.mon.cs_n;
@@ -213,10 +231,108 @@ class hyperbus_monitor extends uvm_monitor;
   int edges,payload_bytes,skip;
   logic [7:0] first_byte;
   logic first_mask;
+  // One handle per RWDS edge. Delayed samplers never update a published frame.
+  class lane_sample;
+    logic [7:0] value;
+    bit [7:0] ready;
+    bit closed;
+  endclass
+  lane_sample captures[$];
+  task sample_octet(lane_sample entry);
+    fork
+      begin
+        for(int k=0;k<8;k++) begin
+          automatic int lane=k;
+          fork
+            begin
+              #(cfg.monitor_lane_ns[lane]*1ns);
+              if(!entry.closed && cfg.vif.cs_n===0 && cfg.vif.rst_n===1) begin
+                entry.value[lane]=cfg.vif.dq_in[lane];
+                entry.ready[lane]=1;
+              end
+            end
+          join_none
+        end
+        wait fork;
+      end
+      wait(cfg.vif.cs_n!==0 || cfg.vif.rst_n!==1);
+    join_any
+    disable fork;
+  endtask
+  task watch_strobes();
+    forever begin
+      @(cfg.vif.rwds_in);
+      if(frame==null || cfg.vif.cs_n!==0 || cfg.vif.rst_n!==1 ||
+         !frame.timed_read || skip>0 || $isunknown(cfg.vif.rwds_in)) continue;
+      // Released RWDS can settle to zero before the first data edge.
+      if(!captures.size() && !cfg.vif.rwds_in) continue;
+      if(cfg.vif.rwds_in!==(captures.size()%2==0)) begin
+        frame.malformed=1; frame.reason="RWDS edge order"; continue;
+      end
+      if(captures.size()) captures[$].closed=1;
+      begin
+        automatic lane_sample entry=new();
+        captures.push_back(entry);
+        frame.strobe_count++;
+        fork sample_octet(entry); join_none
+      end
+    end
+  endtask
   function void flush_decoder();
-    frame=null; old_ck=0; old_rwds=0;
+    if(captures.size()) captures[$].closed=1;
+    captures.delete(); frame=null; old_ck=0; old_rwds=0;
   endfunction
 
+  function void append_payload(logic [7:0] value,logic rwds_mask);
+    if(payload_bytes%2==0) begin first_byte=value; first_mask=rwds_mask; end
+    else begin
+      int unsigned index,wrap;
+      logic [63:0] origin,effective;
+      index=frame.words.size();
+      wrap=cfg.monitor_hyperram64?hyperram64_pkg::wrap_of(observed_cr0):cfg.monitor_wrap_words;
+      origin=frame.address-frame.address%wrap;
+      if(cfg.monitor_hyperram64 && frame.register_space)
+        effective=frame.address;
+      else if(frame.linear || frame.register_space)
+        effective=frame.address+index;
+      else if((cfg.monitor_hyperram64?!observed_cr0[2]:cfg.monitor_hybrid) && index>=wrap)
+        effective=origin+index;
+      else effective=origin+(frame.address%wrap+index)%wrap;
+      frame.effective.push_back(effective[31:0]);
+      if(effective>=64'h100000000 || (!frame.register_space &&
+         cfg.monitor_capacity_words && effective>=cfg.monitor_capacity_words)) begin
+        frame.malformed=1; frame.reason="effective address exceeds capacity";
+      end
+      if(cfg.monitor_hyperram64 && !frame.register_space &&
+         frame.effective[$]>='h400000) frame.malformed=1;
+      if(!frame.register_space && cfg.monitor_boundary_words!=0) begin
+        if(frame.address/cfg.monitor_boundary_words !=
+           effective/cfg.monitor_boundary_words) begin
+          frame.malformed=1; frame.reason="memory region crossed under CS";
+        end
+      end
+      frame.words.push_back({first_byte,value});
+      frame.masks.push_back(frame.write_en && !frame.register_space?{first_mask,rwds_mask}:0);
+    end
+    payload_bytes++;
+  endfunction
+
+  function void collect_read();
+    if(captures.size()) captures[$].closed=1;
+    foreach(captures[i]) begin
+      frame.late_lanes|=~captures[i].ready;
+      for(int k=0;k<8;k++) if(captures[i].ready[k] && $isunknown(captures[i].value[k]))
+        frame.unknown_lanes[k]=1;
+      append_payload(captures[i].value,0);
+    end
+    if(frame.late_lanes || frame.unknown_lanes) begin
+      frame.malformed=1; frame.reason="late or unknown DQ sample";
+    end
+    if(frame.payload_edges!=frame.strobe_count) begin
+      frame.malformed=1; frame.reason="RWDS and CK counts differ";
+    end
+    captures.delete();
+  endfunction
   function void decode_step(hyperbus_sample p);
 
     bit clock_edge,strobe,valid;
@@ -224,6 +340,10 @@ class hyperbus_monitor extends uvm_monitor;
     clock_edge=old_ck!==p.ck; old_ck=p.ck;
     strobe=!$isunknown({old_rwds,p.rwds_in}) && old_rwds!=p.rwds_in;
     old_rwds=p.rwds_in;
+    if(wait_for_cs_high) begin
+      if(p.cs_n===1) wait_for_cs_high=0;
+      return;
+    end
     if(cfg.monitor_hyperram64 && !observed_cr0[15]) begin
       if(p.cs_n===0 && !wake_low) begin wake_low=1; wake_start=$realtime; end
       if(p.cs_n===1 && wake_low) begin
@@ -236,6 +356,7 @@ class hyperbus_monitor extends uvm_monitor;
     end
     if(p.cs_n!==0) begin
       if(frame!=null) begin
+        if(frame.timed_read) collect_read();
         frame.malformed|=edges<6 || !payload_bytes || payload_bytes%2 || p.cs_n!==1 ||
           (frame.register_space && frame.write_en && payload_bytes!=2);
         if(cfg.monitor_max_cs && $time-frame.started>cfg.monitor_max_cs) begin
@@ -267,6 +388,7 @@ class hyperbus_monitor extends uvm_monitor;
       if(edges==2) frame.extra_latency=p.rwds_in;
       if(edges==6) begin
         frame.write_en=!frame.ca[47]; frame.register_space=frame.ca[46];
+        frame.timed_read=cfg.monitor_use_rwds && frame.ca[47]===1;
         frame.linear=frame.ca[45]; frame.address={frame.ca[44:16],frame.ca[2:0]};
         if(cfg.monitor_hyperram64 && (frame.ca[15:3] ||
            (frame.register_space && !(frame.address inside {0,1,'h800,'h801})) ||
@@ -282,42 +404,14 @@ class hyperbus_monitor extends uvm_monitor;
       return;
     end
     if(skip>0) begin if(clock_edge) skip--; return; end
+    if(clock_edge) frame.payload_edges++;
+    if(frame.timed_read) return;
     valid=frame.write_en?clock_edge && p.dq_oe:strobe;
     if(!valid) return;
     if(frame.write_en && !frame.register_space && $isunknown(p.rwds_out)) begin
       frame.malformed=1; frame.reason="unknown write mask";
     end
     value=frame.write_en?p.dq_out:p.dq_in;
-    if(payload_bytes%2==0) begin first_byte=value; first_mask=p.rwds_out; end
-    else begin
-      int unsigned index,wrap;
-      logic [63:0] origin,effective;
-      index=frame.words.size();
-      wrap=cfg.monitor_hyperram64?hyperram64_pkg::wrap_of(observed_cr0):cfg.monitor_wrap_words;
-      origin=frame.address-frame.address%wrap;
-      if(cfg.monitor_hyperram64 && frame.register_space)
-        effective=frame.address;
-      else if(frame.linear || frame.register_space)
-        effective=frame.address+index;
-      else if((cfg.monitor_hyperram64?!observed_cr0[2]:cfg.monitor_hybrid) && index>=wrap)
-        effective=origin+index;
-      else effective=origin+(frame.address%wrap+index)%wrap;
-      frame.effective.push_back(effective[31:0]);
-      if(effective>=64'h100000000 || (!frame.register_space &&
-         cfg.monitor_capacity_words && effective>=cfg.monitor_capacity_words)) begin
-        frame.malformed=1; frame.reason="effective address exceeds capacity";
-      end
-      if(cfg.monitor_hyperram64 && !frame.register_space &&
-         frame.effective[$]>='h400000) frame.malformed=1;
-      if(!frame.register_space && cfg.monitor_boundary_words!=0) begin
-        if(frame.address/cfg.monitor_boundary_words !=
-           effective/cfg.monitor_boundary_words) begin
-          frame.malformed=1; frame.reason="memory region crossed under CS";
-        end
-      end
-      frame.words.push_back({first_byte,value});
-      frame.masks.push_back(frame.write_en && !frame.register_space?{first_mask,p.rwds_out}:0);
-    end
-    payload_bytes++;
+    append_payload(value,p.rwds_out);
   endfunction
 endclass

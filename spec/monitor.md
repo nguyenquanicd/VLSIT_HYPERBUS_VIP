@@ -51,3 +51,7 @@ See [bounded bursts, effective addresses and RWDS masks](byte_burst.md).
 ## HyperRAM register profile
 
 See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst settings, CS duration and deep power down.
+
+## Passive lane timing
+
+See [Sample HyperBus reads on RWDS with independent passive DQ lane delays](passive_lanes.md). Runtime qualification remains NOT_RUN.

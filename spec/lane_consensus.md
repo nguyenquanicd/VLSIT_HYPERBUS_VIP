@@ -40,3 +40,7 @@ Each DQ votes independently. Candidate cancellation nominates a trace, then a se
 ~~~
 
 Runtime qualification remains pending.
+
+## Passive lane timing
+
+See [Sample HyperBus reads on RWDS with independent passive DQ lane delays](passive_lanes.md). Runtime qualification remains NOT_RUN.
