@@ -291,22 +291,27 @@ class hyperbus_monitor extends uvm_monitor;
     if(payload_bytes%2==0) begin first_byte=value; first_mask=p.rwds_out; end
     else begin
       int unsigned index,wrap;
-      logic [31:0] origin;
+      logic [63:0] origin,effective;
       index=frame.words.size();
       wrap=cfg.monitor_hyperram64?hyperram64_pkg::wrap_of(observed_cr0):cfg.monitor_wrap_words;
       origin=frame.address-frame.address%wrap;
       if(cfg.monitor_hyperram64 && frame.register_space)
-        frame.effective.push_back(frame.address);
+        effective=frame.address;
       else if(frame.linear || frame.register_space)
-        frame.effective.push_back(frame.address+index);
+        effective=frame.address+index;
       else if((cfg.monitor_hyperram64?!observed_cr0[2]:cfg.monitor_hybrid) && index>=wrap)
-        frame.effective.push_back(origin+index);
-      else frame.effective.push_back(origin+(frame.address%wrap+index)%wrap);
+        effective=origin+index;
+      else effective=origin+(frame.address%wrap+index)%wrap;
+      frame.effective.push_back(effective[31:0]);
+      if(effective>=64'h100000000 || (!frame.register_space &&
+         cfg.monitor_capacity_words && effective>=cfg.monitor_capacity_words)) begin
+        frame.malformed=1; frame.reason="effective address exceeds capacity";
+      end
       if(cfg.monitor_hyperram64 && !frame.register_space &&
          frame.effective[$]>='h400000) frame.malformed=1;
       if(!frame.register_space && cfg.monitor_boundary_words!=0) begin
         if(frame.address/cfg.monitor_boundary_words !=
-           frame.effective[$]/cfg.monitor_boundary_words) begin
+           effective/cfg.monitor_boundary_words) begin
           frame.malformed=1; frame.reason="memory region crossed under CS";
         end
       end

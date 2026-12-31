@@ -36,3 +36,7 @@ See [segment planning](region_plan.md) for adaptive RWDS timing, address boundar
 ## Independent DQ training with unknown data
 
 Use [train_lane_consensus](lane_consensus.md) for repeated multi-region reads, lane-specific majority selection and combined readback.
+
+## Mapped burst visibility
+
+See [capacity and deferred writes](burst_commit.md) for full-width address checks and optional CS-level commit.

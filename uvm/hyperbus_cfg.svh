@@ -8,6 +8,7 @@ class hyperbus_cfg extends uvm_object;
   bit trace_en=0,en_monitor_ap=1,en_cov=1;
   int unsigned monitor_wrap_words=16,monitor_max_ck=0;
   int unsigned monitor_boundary_words;
+  longint unsigned monitor_capacity_words;
   bit monitor_hybrid,monitor_hyperram64;
   time monitor_max_cs=0;
   virtual function void validate();

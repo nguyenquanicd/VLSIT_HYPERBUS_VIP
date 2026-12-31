@@ -92,3 +92,7 @@ Use [train_lane_consensus](spec/lane_consensus.md) for repeated multi-region rea
 ## Base pin checks
 
 See the [property inventory](spec/pin_checks.md) for strict_pins configuration, signal assumptions and runtime status.
+
+## Mapped burst visibility
+
+See [capacity and deferred writes](spec/burst_commit.md) for full-width address checks and optional CS-level commit.

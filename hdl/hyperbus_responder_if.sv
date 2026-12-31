@@ -5,6 +5,9 @@ package hyperbus_responder_pkg;
     longint unsigned ticket;
     int unsigned epoch;
     bit needs_reply;
+    bit deferred_write,rolled_back;
+    longint unsigned rejected_address;
+    int unsigned committed_words;
     bit [63:0] address;
     bit [31:0] id,meta,code;
     bit write;
@@ -61,6 +64,9 @@ interface hyperbus_responder_if  (
   int unsigned wrap_words=16;
   int unsigned max_ck=0;
   int unsigned boundary_words;
+  longint unsigned capacity_words=0;
+  bit commit_on_cs=0;
+  longint unsigned rejected_bursts,rolled_back_bursts;
   function automatic bit crosses_region(input longint unsigned base,addr);
     if(!boundary_words) return 0;
     return base/boundary_words!=addr/boundary_words;
@@ -93,14 +99,28 @@ interface hyperbus_responder_if  (
     hyperram64=1; mapped=1; nominal_refresh_ns=refresh_period_ns;
     reset_registers(); return 1;
   endfunction
-  function automatic bit[31:0] address_at(input packet q,input int unsigned index);
-    bit [31:0] base;
+  function automatic longint unsigned extended_address(input packet q,input int unsigned index);
+    longint unsigned base;
     base=q.address;
     if(hyperram64 && q.meta[1]) return base;
     if(q.meta[0] || q.meta[1]) return base+index;
     if(!wrap_words) $fatal(1,"HyperBus wrap length");
     if(hybrid && index>=wrap_words) return base-base%wrap_words+index;
     return base-base%wrap_words+(base%wrap_words+index)%wrap_words;
+  endfunction
+  // Preserve the legacy low-word view for callers. Check extended addresses
+  // before array indexing so a linear or hybrid carry cannot alias word zero.
+  function automatic bit[31:0] address_at(input packet q,input int unsigned index);
+    return extended_address(q,index);
+  endfunction
+  function automatic int unsigned address_error(input packet q,input longint unsigned addr);
+    if(addr>=64'h100000000) return 9;
+    if(!q.meta[1]) begin
+      if(hyperram64 && addr>=64'h400000) return 5;
+      if(capacity_words && addr>=capacity_words) return 9;
+      if(crosses_region(q.address,addr)) return 8;
+    end
+    return 0;
   endfunction
   function automatic logic[15:0] mapped_value(input bit reg_space,input bit[31:0] addr);
     if(reg_space) return reg_words.exists(addr)?reg_words[addr]:fill_value;
@@ -119,6 +139,8 @@ interface hyperbus_responder_if  (
     int unsigned edge_count;
     time selected_at;
     bit ca_done,half_word;
+    logic [15:0] staged[bit[31:0]];
+    int unsigned staged_words;
     wait(cs_n===0); selected_at=$time; q=new(); edge_count=0;
     if(hyperram64 && (deep_sleep || $realtime<ready_ns)) begin
       realtime low_start;
@@ -150,17 +172,18 @@ interface hyperbus_responder_if  (
         for(int i=5;i>=0;i--) begin @(ck); ca[8*i+:8]=dq_in; end
         ca_done=1;
         q.write=!ca[47]; q.address={ca[44:16],ca[2:0]}; q.meta=ca[47:45];
+        rwds_oe=0; rwds_out=0;
         if($isunknown(ca)) begin q.code[1]=1; wait(1'b0); end
+        q.deferred_write=mapped && commit_on_cs && q.write && !ca[46];
         if(hyperram64 && (ca[15:3]!=0 ||
             (ca[46] && (!(q.address inside {ID0,ID1,CR0,CR1}) || (q.write && !ca[45]))) ||
             (!ca[46] && q.address>=64'h400000))) begin
-          q.code[5]=1; wait(1'b0);
+          q.rejected_address=q.address; q.code[5]=1; wait(1'b0);
         end
         if(!mapped && !q.write) begin
           packet match;
           if(take_key({ca[46],q.address[31:0]},match)) r=match;
         end
-        rwds_oe=0; rwds_out=0;
         cycles=(ca[46] && q.write)?0:latency*(extra?2:1)-3;
         q.delay_cycles=cycles+3;
         repeat(2*cycles) @(ck);
@@ -168,23 +191,34 @@ interface hyperbus_responder_if  (
           forever begin
             logic [15:0] v;
             logic [1:0] m;
+            longint unsigned effective;
+            int unsigned err;
             @(ck);
-            if(!ca[46] && crosses_region(q.address,address_at(q,q.data.size()))) begin
-              q.code[8]=1; wait(1'b0);
+            effective=extended_address(q,q.data.size());
+            err=address_error(q,effective);
+            if(err) begin
+              q.rejected_address=effective; q.code[err]=1; wait(1'b0);
             end
             half_word=1; v[15:8]=dq_in; m[1]=rwds_in;
             @(ck); half_word=0; v[7:0]=dq_in; m[0]=rwds_in;
             if(ca[46]) m=0;
             else if($isunknown(m)) q.code[3]=1;
-            q.side.push_back(address_at(q,q.data.size()));
+            q.side.push_back(effective[31:0]);
+            if(q.deferred_write) for(int k=0;k<2;k++)
+              if(m[k]===0 && $isunknown(v[8*k+:8])) q.code[10]=1;
             if(mapped && !(hyperram64 && ca[46])) begin
               bit [31:0] addr;
               logic [15:0] merged;
-              addr=address_at(q,q.data.size());
-              if(hyperram64 && addr>='h400000) begin q.code[5]=1; wait(1'b0); end
-              merged=mapped_value(ca[46],addr);
+              addr=effective[31:0];
+              if(q.deferred_write && staged.exists(addr)) merged=staged[addr];
+              else merged=mapped_value(ca[46],addr);
               for(int k=0;k<2;k++) if(m[k]===0) merged[8*k+:8]=v[8*k+:8];
-              if(ca[46]) reg_words[addr]=merged; else mem_words[addr]=merged;
+              if(ca[46]) reg_words[addr]=merged;
+              else if(q.deferred_write) begin
+                if(m!==2'b11) begin staged[addr]=merged; staged_words++; end
+              end else if(m!==2'b11) begin
+                mem_words[addr]=merged; q.committed_words++;
+              end
             end
             q.data.push_back(v); q.mask.push_back(m);
           end
@@ -193,15 +227,16 @@ interface hyperbus_responder_if  (
           while(mapped || q.data.size()<r.data.size()) begin
             logic [15:0] word_value;
             bit [31:0] addr;
-            addr=address_at(q,q.data.size());
-            // Wait for a real data edge before flagging a speculative
-            // next word. CS may rise immediately after the last legal word.
-            if(!ca[46] && crosses_region(q.address,addr)) begin
-              @(ck); q.code[8]=1; wait(1'b0);
+            longint unsigned effective;
+            int unsigned err;
+            effective=extended_address(q,q.data.size());
+            err=address_error(q,effective);
+            // The controller can legally end CS after the last valid word.
+            if(err) begin
+              @(ck); dq_oe=0; rwds_oe=0;
+              q.rejected_address=effective; q.code[err]=1; wait(1'b0);
             end
-            if(hyperram64 && !ca[46] && addr>='h400000) begin
-              @(ck); q.code[5]=1; wait(1'b0);
-            end
+            addr=effective[31:0];
             if(mapped) word_value=mapped_value(ca[46],addr);
             else word_value=r.data[q.data.size()][15:0];
             for(int j=1;j>=0;j--) begin
@@ -234,11 +269,22 @@ interface hyperbus_responder_if  (
         next_refresh_ns=$realtime+refresh_ns(reg_words[CR1],nominal_refresh_ns);
       end
     end
+    if(q.deferred_write) begin
+      if(!q.code && rst_n===1) begin
+        foreach(staged[k]) mem_words[k]=staged[k];
+        q.committed_words=staged_words;
+      end else if(staged.num()) begin
+        q.rolled_back=1; rolled_back_bursts++;
+      end
+    end
+    if(q.code[9] || q.code[8] || q.code[5]) rejected_bursts++;
     idle(); notify_request(q);
   endtask
 
   task automatic serve();
     if(running) $fatal(1,"Responder already active");
+    if(capacity_words>64'h100000000 || (commit_on_cs && !mapped))
+      $fatal(1,"Invalid HyperBus storage policy");
     running=1;
     idle();
     forever begin

@@ -77,3 +77,7 @@ See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst sett
 ## Memory regions and latency
 
 See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.
+
+## Mapped burst visibility
+
+See [capacity and deferred writes](burst_commit.md) for full-width address checks and optional CS-level commit.

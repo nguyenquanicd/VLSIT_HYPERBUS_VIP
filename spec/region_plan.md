@@ -27,6 +27,10 @@ Configure the responder before starting serve. Supply mapped data or enough scri
 * max_ck limits full clock periods while CS is asserted. A nonzero budget must allow at least one word even at doubled latency. With adapt and variable_latency enabled the controller uses RWDS sampled during CA to select the actual data length before clocking the payload. An unknown latency indication releases CS and reports status 4. Fixed latency retains the doubled count.
 * region_words counts 16-bit words in equal regions starting at word zero. Zero disables the boundary. The planner compares effective addresses for wrapped and hybrid bursts, including the first native wrap. Following CS intervals use linear runs to preserve the original sequence. Disabled bytes still occupy bus positions.
 * initial_cycles reports command and initial latency cycles for each successful segment. Add the matching chunks entry to get the full CK count. The older entry points expose the latency history as last_initial_ck on the interface. Account separately for CS setup, sampling, hold and recovery. See [byte bursts](byte_burst.md) for byte mapping and partial results.
-* Match boundary_words on hyperbus_responder_if and monitor_boundary_words on hyperbus_cfg to the device policy. A crossing under one CS sets responder code bit 8 and stops further data handling in that interval. Earlier words remain committed. The passive monitor marks a reconstructed frame malformed when a completed memory word crosses the boundary. Register space is exempt. These observations do not provide an in-band error response to a controller.
+* Match boundary_words on hyperbus_responder_if and monitor_boundary_words on hyperbus_cfg to the device policy. A crossing under one CS sets responder code bit 8 and stops further data handling in that interval. Earlier words remain committed in the default immediate mode. The passive monitor marks a reconstructed frame malformed when a completed memory word crosses the boundary. Register space is exempt. These observations do not provide an in-band error response to a controller.
 
 The example was compiled statically. Functional qualification remains pending.
+
+## Mapped burst visibility
+
+See [capacity and deferred writes](burst_commit.md) for full-width address checks and optional CS-level commit.
