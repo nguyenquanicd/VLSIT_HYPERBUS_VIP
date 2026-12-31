@@ -46,3 +46,7 @@ See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst sett
 ## Memory regions and latency
 
 See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations.
+
+## Mixed byte spans
+
+See [Execute mixed HyperRAM byte spans under one controller grant](span_list.md). Runtime qualification remains NOT_RUN.

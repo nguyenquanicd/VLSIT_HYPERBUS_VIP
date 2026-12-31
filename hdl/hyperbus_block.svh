@@ -733,3 +733,78 @@ task automatic strided_burst(input bit rd,input bit [32:0] start_byte,
   end
   status=0;
 endtask
+
+
+// Execute an ordered list of independent HyperRAM64 spans on one grant.
+task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$],
+    input bit reads[$],linear[$],input int unsigned max_ck,recovery_ticks,input time max_cs,
+    input bit high_byte_first,adapt,input int unsigned region_words,
+    inout logic [7:0] bytes[$],input bit enables[$],
+    output bit [31:0] effective[$],output int unsigned chunks[$],initial_cycles[$],
+    output int unsigned span_offsets[$],span_completed[$],output int unsigned completed,status);
+  int unsigned latency,wrap,read_cap,write_cap,rc;
+  longint unsigned offset;
+  bit variable_latency,has_read,has_write;
+  effective.delete(); chunks.delete(); initial_cycles.delete();
+  span_offsets.delete(); span_completed.delete();
+  status=1; completed=0;
+  if(!active_cr0[15] || !starts.size() || !bytes.size() ||
+     lengths.size()!=starts.size() || reads.size()!=starts.size() ||
+     linear.size()!=starts.size() || (enables.size() && enables.size()!=bytes.size())) return;
+  wrap=hyperram64_pkg::wrap_of(active_cr0);
+  latency=hyperram64_pkg::latency_of(active_cr0);
+  variable_latency=!active_cr0[3];
+  if(max_ck && max_ck<=2*latency) return;
+  offset=0; has_read=0; has_write=0;
+  foreach(starts[i]) begin
+    int unsigned mode;
+    longint unsigned word_count;
+    if(!lengths[i] || starts[i]>=33'h800000 || offset+lengths[i]>bytes.size()) return;
+    mode=linear[i]?0:(active_cr0[2]?1:2);
+    word_count=(64'(lengths[i])+starts[i][0]+1)/2;
+    if(span_word(starts[i]>>1,word_count-1,mode,wrap)>=64'h400000) return;
+    if(reads[i]) has_read=1;
+    else begin
+      has_write=1;
+      for(int j=0;j<lengths[i];j++)
+        if((!enables.size() || enables[offset+j]) && $isunknown(bytes[offset+j])) return;
+    end
+    offset+=lengths[i];
+  end
+  if(offset!=bytes.size() || rst_n!==1) return;
+  read_cap=max_ck; write_cap=max_ck;
+  if(has_read) begin
+    cs_budget(1,max_cs,read_cap,rc);
+    if(rc || rst_n!==1) return;
+  end
+  if(has_write) begin
+    cs_budget(0,max_cs,write_cap,rc);
+    if(rc || rst_n!==1) return;
+  end
+  offset=0;
+  span_offsets.push_back(0);
+  foreach(starts[i]) begin
+    logic [7:0] buf_q[$];
+    bit mask_q[$];
+    bit [31:0] addresses[$];
+    int unsigned sizes[$],cycles[$],done,mode;
+    mode=linear[i]?0:(active_cr0[2]?1:2);
+    buf_q=bytes[offset:offset+lengths[i]-1];
+    if(!reads[i] && enables.size()) mask_q=enables[offset:offset+lengths[i]-1];
+    planned_burst(reads[i],starts[i],mode,wrap,latency,variable_latency,
+                  reads[i]?read_cap:write_cap,recovery_ticks,high_byte_first,adapt,region_words,
+                  buf_q,mask_q,addresses,sizes,cycles,done,rc);
+    if(reads[i]) for(int j=0;j<done;j++) bytes[offset+j]=buf_q[j];
+    completed+=done;
+    span_completed.push_back(done);
+    foreach(addresses[j]) effective.push_back(addresses[j]);
+    foreach(sizes[j]) begin
+      chunks.push_back(sizes[j]); initial_cycles.push_back(cycles[j]);
+    end
+    span_offsets.push_back(chunks.size());
+    if(rc) begin status=rc; return; end
+    offset+=lengths[i];
+    if(i+1<starts.size()) repeat(recovery_ticks) tick();
+  end
+  status=0;
+endtask

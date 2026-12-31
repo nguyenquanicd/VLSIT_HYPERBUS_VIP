@@ -38,3 +38,7 @@ See [capacity and deferred writes](burst_commit.md) for full-width address check
 ## Strided bursts
 
 See [Transfer strided HyperRAM rows with adaptive segment budgets](strided_burst.md). Runtime qualification remains NOT_RUN.
+
+## Mixed byte spans
+
+See [Execute mixed HyperRAM byte spans under one controller grant](span_list.md). Runtime qualification remains NOT_RUN.

@@ -32,3 +32,7 @@ This example reads three 33-byte rows starting at 0x201, 0x181 and 0x101.
 
 
 Runtime qualification remains NOT_RUN.
+
+## Mixed byte spans
+
+See [Execute mixed HyperRAM byte spans under one controller grant](span_list.md). Runtime qualification remains NOT_RUN.

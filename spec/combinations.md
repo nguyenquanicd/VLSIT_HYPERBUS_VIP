@@ -48,3 +48,7 @@ See [Transfer strided HyperRAM rows with adaptive segment budgets](strided_burst
 ## Passive lane timing
 
 See [Sample HyperBus reads on RWDS with independent passive DQ lane delays](passive_lanes.md). Runtime qualification remains NOT_RUN.
+
+## Mixed byte spans
+
+See [Execute mixed HyperRAM byte spans under one controller grant](span_list.md). Runtime qualification remains NOT_RUN.
