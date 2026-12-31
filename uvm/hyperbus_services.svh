@@ -808,6 +808,8 @@ class hyperbus_span_list_cmd extends hyperbus_service_item;
   int unsigned p_span_offsets[$]; // output
   int unsigned p_span_completed[$]; // output
   int unsigned p_span_max_ck[$],p_span_region_words[$];
+  bit p_continue_on_latency_fault,p_continue_on_read_strobe_loss;
+  int unsigned p_span_status[$];
   int unsigned p_completed; // output
   int unsigned p_status; // output
   function new(string name="hyperbus_span_list_cmd");
@@ -835,6 +837,9 @@ class hyperbus_span_list_cmd extends hyperbus_service_item;
     p_initial_cycles=src.p_initial_cycles;
     p_span_offsets=src.p_span_offsets;
     p_span_completed=src.p_span_completed;
+    p_continue_on_latency_fault=src.p_continue_on_latency_fault;
+    p_continue_on_read_strobe_loss=src.p_continue_on_read_strobe_loss;
+    p_span_status=src.p_span_status;
     p_completed=src.p_completed;
     p_status=src.p_status;
   endfunction
@@ -858,7 +863,9 @@ class hyperbus_span_list_cmd extends hyperbus_service_item;
     if(p_chunks!==other.p_chunks) return 0;
     if(p_initial_cycles!==other.p_initial_cycles) return 0;
     if(p_span_offsets!==other.p_span_offsets) return 0;
-    if(p_span_completed!==other.p_span_completed) return 0;
+    if(p_span_completed!==other.p_span_completed || p_span_status!==other.p_span_status ||
+       p_continue_on_latency_fault!==other.p_continue_on_latency_fault ||
+       p_continue_on_read_strobe_loss!==other.p_continue_on_read_strobe_loss) return 0;
     if(p_completed!==other.p_completed) return 0;
     if(p_status!==other.p_status) return 0;
     return super.do_compare(rhs,comparer);
@@ -882,7 +889,9 @@ class hyperbus_span_list_cmd extends hyperbus_service_item;
       p_span_offsets,
       p_span_completed,
       p_completed,
-      p_status,p_span_max_ck,p_span_region_words);
+      p_status,p_span_max_ck,p_span_region_words,p_continue_on_latency_fault,
+      p_continue_on_read_strobe_loss);
+    p_span_status=bus.span_status;
     status=p_status;
   endtask
 endclass

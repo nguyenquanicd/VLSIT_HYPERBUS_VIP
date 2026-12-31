@@ -29,3 +29,7 @@ The observed packet reports rwds_schedule_used, rwds_initial_extra and delay_cyc
 
 
 Runtime qualification remains NOT_RUN.
+
+## HyperBus span recovery
+
+See [Continue independent HyperBus spans after selected RWDS failures](span_recovery.md). Runtime qualification remains NOT_RUN.

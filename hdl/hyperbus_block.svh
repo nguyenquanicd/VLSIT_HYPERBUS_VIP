@@ -750,18 +750,20 @@ endtask
 
 
 // Execute an ordered list of independent HyperRAM64 spans on one grant.
+int unsigned span_status[$];
 task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$],
     input bit reads[$],linear[$],input int unsigned max_ck,recovery_ticks,input time max_cs,
     input bit high_byte_first,adapt,input int unsigned region_words,
     inout logic [7:0] bytes[$],input bit enables[$],
     output bit [31:0] effective[$],output int unsigned chunks[$],initial_cycles[$],
     output int unsigned span_offsets[$],span_completed[$],output int unsigned completed,status,
-    input int unsigned span_max_ck[$]={},span_region_words[$]={});
-  int unsigned latency,wrap,read_cap,write_cap,rc;
+    input int unsigned span_max_ck[$]={},span_region_words[$]={},
+    input bit continue_on_latency_fault=0,continue_on_read_strobe_loss=0);
+  int unsigned latency,wrap,read_cap,write_cap,rc,first_failure;
   longint unsigned offset;
   bit variable_latency,has_read,has_write;
   effective.delete(); chunks.delete(); initial_cycles.delete();
-  span_offsets.delete(); span_completed.delete();
+  span_offsets.delete(); span_completed.delete(); span_status.delete();
   status=1; completed=0;
   if(!active_cr0[15] || !starts.size() || !bytes.size() ||
      lengths.size()!=starts.size() || reads.size()!=starts.size() ||
@@ -802,7 +804,7 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
     if(rc || rst_n!==1) return;
   end
   offset=0;
-  span_offsets.push_back(0);
+  span_offsets.push_back(0); first_failure=0;
   foreach(starts[i]) begin
     logic [7:0] buf_q[$];
     bit mask_q[$];
@@ -826,9 +828,16 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
       chunks.push_back(sizes[j]); initial_cycles.push_back(cycles[j]);
     end
     span_offsets.push_back(chunks.size());
-    if(rc) begin status=rc; return; end
+    span_status.push_back(rc);
+    if(rc) begin
+      if(rst_n!==1 || !((rc==4 && continue_on_latency_fault) ||
+                      (rc==3 && reads[i] && continue_on_read_strobe_loss))) begin
+        status=rc; return;
+      end
+      if(!first_failure) first_failure=rc;
+    end
     offset+=lengths[i];
     if(i+1<starts.size()) repeat(recovery_ticks) tick();
   end
-  status=0;
+  status=first_failure;
 endtask

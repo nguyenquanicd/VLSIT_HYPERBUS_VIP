@@ -4,7 +4,7 @@ Use span_list or hyperbus_span_list_seq under the active HyperRAM64 register pro
 
 Concatenate write bytes and read placeholders in command order. Optional enables use the same indexing and apply only to writes. All spans and enabled write byte values are checked before the first memory access. A new CA starts each span. Internally, the usual adaptive latency and region splitting policy applies, with separate worst-case CS budgets for reads and writes. recovery_ticks separates both segments and spans.
 
-Results preserve command order. span_completed reports successful bytes per attempted span and includes masked positions. span_offsets partitions chunks and initial_cycles by attempted span. A read replaces only its successfully transferred bytes. Execution stops at the first failed segment and leaves earlier writes visible. Discard the command results after driver reset or watchdog abort.
+Results preserve command order. span_completed reports successful bytes per attempted span and includes masked positions. span_offsets partitions chunks and initial_cycles by attempted span. A read replaces only its successfully transferred bytes. By default execution stops at the first failed segment and leaves earlier writes visible. The optional recovery controls can continue after selected RWDS failures. Discard the command results after driver reset or watchdog abort.
 
 The example performs a masked write, reads the same address back and finishes with a wrapped read at a different address.
 
@@ -36,3 +36,7 @@ See [Apply per-span limits inside mixed HyperBus transfers](span_limits.md). Run
 ## Resynchronize CR0 timing
 
 See [Resynchronize HyperRAM CR0 using independently known device latency](cr0_resync.md). Runtime qualification remains NOT_RUN.
+
+## HyperBus span recovery
+
+See [Continue independent HyperBus spans after selected RWDS failures](span_recovery.md). Runtime qualification remains NOT_RUN.

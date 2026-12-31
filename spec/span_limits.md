@@ -30,3 +30,7 @@ These constraints apply independently of read or write direction and linear or C
 
 
 Runtime qualification remains NOT_RUN.
+
+## HyperBus span recovery
+
+See [Continue independent HyperBus spans after selected RWDS failures](span_recovery.md). Runtime qualification remains NOT_RUN.

@@ -120,3 +120,7 @@ See [Apply per-span limits inside mixed HyperBus transfers](spec/span_limits.md)
 ## Resynchronize CR0 timing
 
 See [Resynchronize HyperRAM CR0 using independently known device latency](spec/cr0_resync.md). Runtime qualification remains NOT_RUN.
+
+## HyperBus span recovery
+
+See [Continue independent HyperBus spans after selected RWDS failures](spec/span_recovery.md). Runtime qualification remains NOT_RUN.
