@@ -1,3 +1,10 @@
-id,kind,expression,status
-HYPERBUS_001,ASSERT,"!cs_n && dq_oe |-> !$isunknown(dq_out)",NOT_RUN
-HYPERBUS_002,COVER,"!cs_n && $changed(ck)",NOT_RUN
+id,kind,expression,status,label,disable_iff
+HYPERBUS_001,ASSERT,!cs_n && dq_oe |-> !$isunknown(dq_out),NOT_RUN,a_hyperbus_001,rst_n!==1'b1
+HYPERBUS_002,COVER,!cs_n && $changed(ck),NOT_RUN,c_hyperbus_activity,rst_n!==1'b1
+C_HYPERBUS_FAULT_CONDITION,COVER,(!cs_n && dq_oe),NOT_RUN,c_hyperbus_fault_condition,rst_n!==1'b1
+A_HYPERBUS_SELECT,ASSERT,(1) |-> (!$isunknown(cs_n)),NOT_RUN,a_hyperbus_select,rst_n!==1'b1 || !strict_pins
+C_HYPERBUS_SELECT_TRIGGER,COVER,(1),NOT_RUN,c_hyperbus_select_trigger,rst_n!==1'b1 || !strict_pins
+A_HYPERBUS_CONTROLS,ASSERT,"(!cs_n) |-> (!$isunknown({ck,dq_oe,rwds_oe}))",NOT_RUN,a_hyperbus_controls,rst_n!==1'b1 || !strict_pins
+C_HYPERBUS_CONTROLS_TRIGGER,COVER,(!cs_n),NOT_RUN,c_hyperbus_controls_trigger,rst_n!==1'b1 || !strict_pins
+A_HYPERBUS_STROBE,ASSERT,(!cs_n && rwds_oe) |-> (!$isunknown(rwds_out)),NOT_RUN,a_hyperbus_strobe,rst_n!==1'b1 || !strict_pins
+C_HYPERBUS_STROBE_TRIGGER,COVER,(!cs_n && rwds_oe),NOT_RUN,c_hyperbus_strobe_trigger,rst_n!==1'b1 || !strict_pins

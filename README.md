@@ -88,3 +88,7 @@ See [segment planning](spec/region_plan.md) for adaptive RWDS timing, address bo
 ## Independent DQ training with unknown data
 
 Use [train_lane_consensus](spec/lane_consensus.md) for repeated multi-region reads, lane-specific majority selection and combined readback.
+
+## Base pin checks
+
+See the [property inventory](spec/pin_checks.md) for strict_pins configuration, signal assumptions and runtime status.

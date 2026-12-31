@@ -17,4 +17,19 @@ interface hyperbus_checker(
     !cs_n && $changed(ck));
   c_hyperbus_fault_condition: cover property (@(posedge clk) disable iff (rst_n!==1'b1)
      (!cs_n && dq_oe));
- endinterface
+
+  // Opt in before releasing reset. These checks assume connected pins.
+  bit strict_pins=0;
+  a_hyperbus_select: assert property (@(posedge clk) disable iff (rst_n!==1'b1 || !strict_pins)
+    (1) |-> (!$isunknown(cs_n))) else $error("HYPERBUS_PIN_SELECT");
+  c_hyperbus_select_trigger: cover property (@(posedge clk) disable iff (rst_n!==1'b1 || !strict_pins)
+    (1));
+  a_hyperbus_controls: assert property (@(posedge clk) disable iff (rst_n!==1'b1 || !strict_pins)
+    (!cs_n) |-> (!$isunknown({ck,dq_oe,rwds_oe}))) else $error("HYPERBUS_PIN_CONTROLS");
+  c_hyperbus_controls_trigger: cover property (@(posedge clk) disable iff (rst_n!==1'b1 || !strict_pins)
+    (!cs_n));
+  a_hyperbus_strobe: assert property (@(posedge clk) disable iff (rst_n!==1'b1 || !strict_pins)
+    (!cs_n && rwds_oe) |-> (!$isunknown(rwds_out))) else $error("HYPERBUS_PIN_STROBE");
+  c_hyperbus_strobe_trigger: cover property (@(posedge clk) disable iff (rst_n!==1'b1 || !strict_pins)
+    (!cs_n && rwds_oe));
+endinterface
