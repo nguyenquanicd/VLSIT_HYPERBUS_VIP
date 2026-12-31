@@ -55,3 +55,7 @@ See [Transfer strided HyperRAM rows with adaptive segment budgets](strided_burst
 ## Initial RWDS schedule
 
 See [Schedule HyperBus initial RWDS latency indications by chip selection](rwds_schedule.md). Runtime qualification remains NOT_RUN.
+
+## Resynchronize CR0 timing
+
+See [Resynchronize HyperRAM CR0 using independently known device latency](cr0_resync.md). Runtime qualification remains NOT_RUN.

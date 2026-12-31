@@ -50,3 +50,7 @@ See [Schedule HyperBus initial RWDS latency indications by chip selection](rwds_
 ## Per-span transfer limits
 
 See [Apply per-span limits inside mixed HyperBus transfers](span_limits.md). Runtime qualification remains NOT_RUN.
+
+## Resynchronize CR0 timing
+
+See [Resynchronize HyperRAM CR0 using independently known device latency](cr0_resync.md). Runtime qualification remains NOT_RUN.

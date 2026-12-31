@@ -371,6 +371,8 @@ class hyperbus_hyperram_register_cmd extends hyperbus_service_item;
   bit [31:0] p_word_addr; // input
   logic [15:0] p_value; // input
   int unsigned p_recovery_ticks; // input
+  int unsigned p_known_latency;
+  bit p_known_variable_latency;
   logic [15:0] p_result; // output
   int unsigned p_status; // output
   function new(string name="hyperbus_hyperram_register_cmd");
@@ -384,6 +386,8 @@ class hyperbus_hyperram_register_cmd extends hyperbus_service_item;
     p_word_addr=src.p_word_addr;
     p_value=src.p_value;
     p_recovery_ticks=src.p_recovery_ticks;
+    p_known_latency=src.p_known_latency;
+    p_known_variable_latency=src.p_known_variable_latency;
     p_result=src.p_result;
     p_status=src.p_status;
   endfunction
@@ -393,7 +397,8 @@ class hyperbus_hyperram_register_cmd extends hyperbus_service_item;
     if(p_rd!==other.p_rd) return 0;
     if(p_word_addr!==other.p_word_addr) return 0;
     if(p_value!==other.p_value) return 0;
-    if(p_recovery_ticks!==other.p_recovery_ticks) return 0;
+    if(p_recovery_ticks!==other.p_recovery_ticks || p_known_latency!==other.p_known_latency ||
+       p_known_variable_latency!==other.p_known_variable_latency) return 0;
     if(p_result!==other.p_result) return 0;
     if(p_status!==other.p_status) return 0;
     return super.do_compare(rhs,comparer);
@@ -404,7 +409,7 @@ class hyperbus_hyperram_register_cmd extends hyperbus_service_item;
       p_value,
       p_recovery_ticks,
       p_result,
-      p_status);
+      p_status,p_known_latency,p_known_variable_latency);
     status=p_status;
   endtask
 endclass

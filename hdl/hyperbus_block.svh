@@ -593,20 +593,34 @@ end
 
 task automatic hyperram_register(input bit rd,input bit [31:0] word_addr,
     input logic [15:0] value,input int unsigned recovery_ticks,
-    output logic [15:0] result,output int unsigned status);
+    output logic [15:0] result,output int unsigned status,
+    input int unsigned known_latency=0,input bit known_variable_latency=0);
   import hyperram64_pkg::*;
   logic [31:0] words[$],masks[$],responses[$];
   bit [47:0] ca;
+  int unsigned latency;
+  bit variable_latency;
   result='x; status=1;
-  if(!active_cr0[15] || !(word_addr inside {ID0,ID1,CR0,CR1}) ||
-      (!rd && !valid_write(word_addr,value))) return;
+  if($isunknown(known_latency) || !(word_addr inside {ID0,ID1,CR0,CR1}) ||
+     (!rd && !valid_write(word_addr,value))) return;
+  if(known_latency) begin
+    if(!rd || word_addr!=CR0 || !(known_latency inside {[3:6]})) return;
+    latency=known_latency;
+    variable_latency=known_variable_latency;
+  end else begin
+    if(!active_cr0[15]) return;
+    latency=latency_of(active_cr0);
+    variable_latency=!active_cr0[3];
+  end
   words.push_back(rd?0:value);
   ca=make_ca(rd,1,1,word_addr);
-  transfer_block(ca[47:32],ca[31:0],latency_of(active_cr0),!active_cr0[3],
+  transfer_block(ca[47:32],ca[31:0],latency,variable_latency,
                  words,masks,responses,status);
   if(status) return;
   result=words[0][15:0];
-  if($isunknown(result) || (word_addr inside {CR0,CR1} && !valid_write(word_addr,result))) begin
+  if($isunknown(result) || (word_addr inside {CR0,CR1} && !valid_write(word_addr,result)) ||
+     (known_latency && (!result[15] || latency_of(result)!=latency || !result[3]!=variable_latency))) begin
+    repeat(recovery_ticks) tick();
     status=2; return;
   end
   if(word_addr==CR0) active_cr0=result;
