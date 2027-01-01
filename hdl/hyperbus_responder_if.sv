@@ -10,7 +10,7 @@ package hyperbus_responder_pkg;
     int unsigned refresh_row;
     longint unsigned rejected_address;
     int unsigned committed_words;
-    longint unsigned read_pause_ck;
+    longint unsigned read_pause_ck=0,read_page_pause_ck=0;
     bit [63:0] address;
     bit [31:0] id,meta,code;
     bit write;
@@ -61,7 +61,8 @@ interface hyperbus_responder_if  (
   endtask
 
   int unsigned latency=6,refresh_interval=0,accesses=0;
-  int unsigned row_read_pause_ck; // HyperRAM64 whole CK cycles at a row crossing.
+  int unsigned row_read_pause_ck=0; // HyperRAM64 whole CK cycles at a row crossing.
+  int unsigned page_read_pause_ck=0; // HyperRAM64 whole CK cycles at a page crossing.
   bit fixed_latency;
   bit rwds_schedule[$];
 
@@ -317,11 +318,19 @@ interface hyperbus_responder_if  (
               q.rejected_address=effective; q.code[err]=1; wait(1'b0);
             end
             addr=effective[31:0];
-            if(hyperram64 && !ca[46] && row_read_pause_ck && q.side.size() &&
-               addr[31:9]!=q.side[$][31:9]) begin
+            if(hyperram64 && !ca[46] && q.side.size()) begin
+              bit row_pause;
+              int unsigned pause_ck;
+              // A row crossing is also a page crossing. Select one delay.
+              row_pause=row_read_pause_ck!=0 && addr[31:9]!=q.side[$][31:9];
+              if(row_pause) pause_ck=row_read_pause_ck;
+              else if(addr[31:4]!=q.side[$][31:4]) pause_ck=page_read_pause_ck;
+              else pause_ck=0;
               // The prior word ended with RWDS low. Keep it low through the gap.
-              repeat(row_read_pause_ck) begin
-                @(ck); @(ck); q.read_pause_ck++;
+              repeat(pause_ck) begin
+                @(ck); @(ck);
+                q.read_pause_ck++;
+                if(!row_pause) q.read_page_pause_ck++;
               end
             end
             if(mapped) word_value=mapped_value(ca[46],addr);

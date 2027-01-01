@@ -4,7 +4,7 @@
 realtime sample_delay_ns=0.0;
 realtime lane_delay_ns[8];
 bit use_lane_delays;
-int unsigned read_stall_budget_ck;
+int unsigned read_stall_budget_ck=0;
 
 function automatic longint unsigned worst_initial_and_stall_ck(input bit rd,input int unsigned latency);
   return 2*64'(latency)+(rd?read_stall_budget_ck:0);

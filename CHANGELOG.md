@@ -129,3 +129,7 @@ See [RWDS read pauses at HyperRAM row boundaries](spec/read_pauses.md). Runtime 
 ## HyperRAM64 distributed refresh windows
 
 See [HyperRAM64 distributed refresh windows](spec/refresh_windows.md). Runtime qualification remains NOT_RUN.
+
+## HyperRAM page-boundary read pauses
+
+See [RWDS read pauses at HyperRAM page and row boundaries](spec/read_pauses.md). Runtime qualification remains NOT_RUN.

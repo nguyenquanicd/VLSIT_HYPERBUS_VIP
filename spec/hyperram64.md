@@ -46,7 +46,7 @@ Register and configured burst status 1 indicates invalid input or an unavailable
 
 ## Memory regions and latency
 
-See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations. Use [RWDS read pauses](read_pauses.md) to model and receive an intra-burst row transition.
+See [segment planning](region_plan.md) for adaptive RWDS timing, address boundaries and passive observations. Use [RWDS read pauses](read_pauses.md) to model and receive intra-burst page and row transitions.
 
 ## Strided bursts
 
