@@ -46,10 +46,20 @@ package hyperram64_pkg;
     if($isunknown(value)) return 0;
     case(register_offset(addr,stacked))
       CR0:return value[11:8]==4'hf && latency_of(value)!=0 && (!stacked || (value[15] && value[3]));
-      CR1:return !(value & (stacked ? 16'hfffc : 16'hffdc));
+      CR1:return !(value & (stacked ? 16'hfffc : 16'hffc0));
       default:return 0;
     endcase
   endfunction
+  function automatic int unsigned pasr_size(input bit [2:0] selection,input int unsigned total);
+    if(selection==3'b100) return 0;
+    return total >> selection[1:0];
+  endfunction
+
+  function automatic int unsigned pasr_first(input bit [2:0] selection,input int unsigned total);
+    if(!selection[2] || selection==3'b100) return 0;
+    return total-pasr_size(selection,total);
+  endfunction
+
   function automatic realtime refresh_ns(input logic [15:0] value,input realtime nominal);
     case(value[1:0])
       0:return 2.0*nominal;

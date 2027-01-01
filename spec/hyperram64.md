@@ -14,7 +14,7 @@ For the two-die devices see the [stacked 128 Mb profile](hyperram128.md).
 
 The ID registers at word addresses 0 and 1 default to 0C81h and 0000h and are read-only. Set id_word0 and id_word1 before configuring the responder to customize identification. CR0 and CR1 use word addresses 0800h and 0801h. Multiple read beats repeat one register. A register write is linear with one unmasked word and no initial latency. The responder commits it on CS release after checking framing, length and reserved bits. Invalid accesses set packet code bit 5. Memory addresses cover 4,194,304 words.
 
-CR0 resets to 8F1Fh. Initial latency codes E, F, 0 and 1 select 3, 4, 5 and 6 clocks respectively. Bit 3 selects fixed double latency or variable latency through RWDS. Bit 2 selects legacy wrapping when set or hybrid wrapping when clear. Length codes 0 through 3 select 64, 32, 8 and 16 words. Bits 11 through 8 must remain set. Drive strength is retained as register data. CR1 resets to 0002h and accepts only its two low bits. Its four encodings scale the nominal refresh interval by 2, 4, 1 and 1.5.
+CR0 resets to 8F1Fh. Initial latency codes E, F, 0 and 1 select 3, 4, 5 and 6 clocks respectively. Bit 3 selects fixed double latency or variable latency through RWDS. Bit 2 selects legacy wrapping when set or hybrid wrapping when clear. Length codes 0 through 3 select 64, 32, 8 and 16 words. Bits 11 through 8 must remain set. Drive strength is retained as register data. CR1 resets to 0002h. Bits 1:0 scale the nominal refresh interval by 2, 4, 1 or 1.5. Bits 4:2 select [partial-array refresh](partial_array_refresh.md), and bit 5 selects Hybrid Sleep.
 
 ## Configured memory transfer
 

@@ -106,7 +106,11 @@ interface hyperbus_responder_if  (
   realtime nominal_refresh_ns=4000.0,next_refresh_ns,entry_ns,ready_ns;
   realtime refresh_busy_duration_ns,refresh_busy_until_ns,refresh_idle_since_ns;
   longint unsigned refresh_rows_started;
-  localparam int unsigned HYPERRAM64_ROWS=8192;
+  localparam int unsigned HYPERRAM64_ROWS=8192, PASR_PART_WORDS=DIE_WORDS/8;
+  int unsigned refresh_cursor,refresh_active_row;
+  realtime pasr_retention_ns=64000000.0;
+  bit [7:0] pasr_excluded='0,pasr_fill_expired='0;
+  realtime pasr_excluded_since[8],pasr_last_write[bit [31:0]];
   logic [15:0] id_word0=16'h0c81,id_word1=0;
 
   function automatic void update_cr0(logic [15:0] value);
@@ -115,10 +119,54 @@ interface hyperbus_responder_if  (
     hybrid=!value[2]; wrap_words=wrap_of(value);
     if(!value[15]) begin
       deep_sleep=1; entry_ns=$realtime;
-      mem_words.delete(); array_invalid=1;
+      mem_words.delete(); pasr_last_write.delete(); array_invalid=1;
     end
   endfunction
+  function automatic void expire_pasr(input realtime now_ns);
+    bit [7:0] overdue;
+    overdue='0;
+    foreach(pasr_excluded_since[i])
+      overdue[i]=pasr_excluded[i] && now_ns-pasr_excluded_since[i]>=pasr_retention_ns;
+    if(!overdue) return;
+    pasr_fill_expired|=overdue;
+    foreach(mem_words[addr]) begin
+      int unsigned partition;
+      realtime since_ns;
+      partition=addr/PASR_PART_WORDS;
+      if(partition>=8 || !overdue[partition]) continue;
+      since_ns=pasr_last_write.exists(addr)?pasr_last_write[addr]:pasr_excluded_since[partition];
+      if(now_ns-since_ns>=pasr_retention_ns) begin
+        mem_words[addr]='x;
+        pasr_last_write.delete(addr);
+      end
+    end
+  endfunction
+
+  function automatic void select_pasr(input bit [2:0] selection,input realtime now_ns);
+    bit [7:0] excluded;
+    int unsigned first,limit;
+    expire_pasr(now_ns);
+    first=pasr_first(selection,8);
+    limit=first+pasr_size(selection,8);
+    foreach(pasr_excluded_since[i]) begin
+      excluded[i]=i<first || i>=limit;
+      if(excluded[i] && !pasr_excluded[i]) pasr_excluded_since[i]=now_ns;
+    end
+    foreach(pasr_last_write[addr])
+      if(!excluded[addr/PASR_PART_WORDS]) pasr_last_write.delete(addr);
+    if(pasr_excluded!=excluded) refresh_cursor=0;
+    pasr_excluded=excluded;
+  endfunction
+
+  function automatic void store_memory_word(input bit [31:0] addr,input logic [15:0] data);
+    int unsigned partition;
+    mem_words[addr]=data;
+    partition=addr/PASR_PART_WORDS;
+    if(partition<8 && pasr_excluded[partition]) pasr_last_write[addr]=$realtime;
+  endfunction
+
   function automatic void restart_refresh(input realtime from_ns);
+    refresh_cursor=0; refresh_active_row=0;
     next_refresh_ns=from_ns+refresh_ns(reg_words[CR1],nominal_refresh_ns);
     refresh_idle_since_ns=from_ns;
     refresh_busy_until_ns=from_ns;
@@ -129,24 +177,30 @@ interface hyperbus_responder_if  (
   function automatic bit refresh_at_select(input realtime selected_ns,output int unsigned row);
     realtime first_ns,period_ns,last_ns;
     longint unsigned starts;
-    row=0;
-    if(selected_ns>refresh_idle_since_ns) begin
+    int unsigned row_count;
+    row_count=pasr_size(reg_words[CR1][4:2],HYPERRAM64_ROWS);
+    if(row_count && selected_ns>refresh_idle_since_ns) begin
       first_ns=next_refresh_ns>refresh_idle_since_ns?next_refresh_ns:refresh_idle_since_ns;
       if(first_ns<=selected_ns) begin
         period_ns=refresh_ns(reg_words[CR1],nominal_refresh_ns);
         starts=1+longint'($floor((selected_ns-first_ns)/period_ns));
         last_ns=first_ns+(starts-1)*period_ns;
         refresh_rows_started+=starts;
+        refresh_active_row=pasr_first(reg_words[CR1][4:2],HYPERRAM64_ROWS)+
+                           (refresh_cursor+starts-1)%row_count;
+        refresh_cursor=(refresh_cursor+starts)%row_count;
         refresh_busy_until_ns=last_ns+refresh_busy_duration_ns;
         next_refresh_ns=last_ns+period_ns;
       end
     end
+    row=0;
     if(selected_ns>=refresh_busy_until_ns) return 0;
-    row=int'((refresh_rows_started-1)%HYPERRAM64_ROWS);
+    row=refresh_active_row;
     return 1;
   endfunction
 
   function automatic void reset_registers();
+    select_pasr(3'b000,$realtime);
     deep_sleep=0; hybrid_recovery=0; ready_ns=0;
     reg_words[ID0]=id_word0; reg_words[ID1]=id_word1;
     update_cr0(RESET_CR0); reg_words[CR1]=RESET_CR1;
@@ -161,11 +215,11 @@ interface hyperbus_responder_if  (
     restart_refresh($realtime);
   endfunction
   function automatic bit configure_hyperram64(input realtime refresh_period_ns=4000.0,
-      input realtime row_refresh_busy_ns=0.0);
+      input realtime row_refresh_busy_ns=0.0,input realtime retention_ns=64000000.0);
     if(running || refresh_period_ns<=0 || row_refresh_busy_ns<0 ||
-       row_refresh_busy_ns>=refresh_period_ns) return 0;
+       row_refresh_busy_ns>=refresh_period_ns || retention_ns<0) return 0;
     hyperram64=1; hyperram128=0; mapped=1; nominal_refresh_ns=refresh_period_ns;
-    refresh_busy_duration_ns=row_refresh_busy_ns;
+    refresh_busy_duration_ns=row_refresh_busy_ns; pasr_retention_ns=retention_ns;
     reset_registers(); return 1;
   endfunction
   function automatic bit configure_hyperram128();
@@ -208,7 +262,10 @@ interface hyperbus_responder_if  (
   endfunction
   function automatic logic[15:0] mapped_value(input bit reg_space,input bit[31:0] addr);
     if(reg_space) return reg_words.exists(addr)?reg_words[addr]:fill_value;
-    return mem_words.exists(addr)?mem_words[addr]:(array_invalid?16'hxxxx:fill_value);
+    if(mem_words.exists(addr)) return mem_words[addr];
+    if(array_invalid ||
+       (addr<DIE_WORDS && pasr_fill_expired[addr/PASR_PART_WORDS])) return 'x;
+    return fill_value;
   endfunction
   function automatic bit [47:0] encode_ca(input bit rd,reg_space,linear,input bit [31:0] word_address);
     return {rd,reg_space,linear,word_address[31:3],13'b0,word_address[2:0]};
@@ -243,6 +300,7 @@ interface hyperbus_responder_if  (
       end else q.code[7]=1;
       notify_request(q); return;
     end
+    if(hyperram64 && !hyperram128) expire_pasr(selected_ns);
     if(hyperram64 && refresh_busy_duration_ns>0.0)
       q.refresh_busy_at_select=refresh_at_select(selected_ns,q.refresh_row);
     if(!(wrap_words inside {8,16,32,64}) || latency<3 || skew_ns<0)
@@ -265,7 +323,8 @@ interface hyperbus_responder_if  (
         end else begin
           extra=hyperram128 || fixed_latency || r.code[0] || (refresh_interval!=0 && ++accesses%refresh_interval==0);
           if(hyperram64 && refresh_busy_duration_ns>0.0) extra|=q.refresh_busy_at_select;
-          else if(hyperram64 && !hyperram128 && selected_ns>=next_refresh_ns) begin
+          else if(hyperram64 && !hyperram128 && reg_words[CR1][4:2]!=3'b100 &&
+                  selected_ns>=next_refresh_ns) begin
             extra=1;
             next_refresh_ns=selected_ns+refresh_ns(reg_words[CR1],nominal_refresh_ns);
           end
@@ -329,7 +388,7 @@ interface hyperbus_responder_if  (
               else if(q.deferred_write) begin
                 if(m!==2'b11) begin staged[addr]=merged; staged_words++; end
               end else if(m!==2'b11) begin
-                mem_words[addr]=merged; q.committed_words++;
+                store_memory_word(addr,merged); q.committed_words++;
               end
             end
             q.data.push_back(v); q.mask.push_back(m);
@@ -405,6 +464,7 @@ interface hyperbus_responder_if  (
       else if(q.address==CR0) update_cr0(q.data[0][15:0]);
       else begin
         realtime base_ns;
+        if(!hyperram128) select_pasr(q.data[0][4:2],$realtime);
         reg_words[CR1]=q.data[0][15:0];
         if(reg_words[CR1][5]) entry_ns=$realtime;
         base_ns=refresh_busy_until_ns>$realtime?refresh_busy_until_ns:$realtime;
@@ -413,7 +473,7 @@ interface hyperbus_responder_if  (
     end
     if(q.deferred_write) begin
       if(!q.code && rst_n===1) begin
-        foreach(staged[k]) mem_words[k]=staged[k];
+        foreach(staged[k]) store_memory_word(k,staged[k]);
         q.committed_words=staged_words;
       end else if(staged.num()) begin
         q.rolled_back=1; rolled_back_bursts++;

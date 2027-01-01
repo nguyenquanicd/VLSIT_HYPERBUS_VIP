@@ -1,6 +1,6 @@
 # HyperRAM Hybrid Sleep
 
-The single-die S27KL0642/S27KS0642 profile enters Hybrid Sleep when a valid register write sets CR1 bit 5. Begin with a known configuration and preserve the CR1 refresh fields when setting this bit. The sparse memory and configuration are retained during Hybrid Sleep. Configured controller memory and register operations require wake before another access.
+The single-die S27KL0642/S27KS0642 profile enters Hybrid Sleep when a valid register write sets CR1 bit 5. Begin with a known configuration and preserve the CR1 refresh fields when setting this bit. Configuration and memory in regions selected for refresh are retained during Hybrid Sleep. When CR1 selects [partial-array refresh](partial_array_refresh.md), excluded regions follow the same retention policy in Hybrid Sleep. Configured controller memory and register operations require wake before another access.
 
 Use `hyperram_wake` or `hyperbus_hyperram_wake_seq` after setting CR1 bit 5. The controller allows 3 µs for entry, drives a 200 ns CS# pulse with CK idle and waits until 100 µs from the start of the pulse before returning success. Allow this duration in the driver watchdog. The responder accepts a CS# wake pulse from 60 ns through 3 µs after the entry interval and clears CR1 bit 5 at wake. It discards accesses during recovery. Responder packet code bit 6 marks an accepted wake pulse and bit 7 marks an ignored access near sleep or recovery.
 
