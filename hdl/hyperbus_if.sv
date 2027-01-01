@@ -103,6 +103,44 @@ package hyperbus_memory_pkg;
   endfunction
 endpackage
 
+package hyperflash_id_pkg;
+  typedef struct packed {
+    bit active;
+    bit [1:0] unlock_step;
+    bit [31:0] sector_base;
+  } id_cfi_state_t;
+
+  localparam bit [31:0] UNLOCK_FIRST=32'h555, UNLOCK_SECOND=32'h2aa;
+
+  function automatic bit apply_id_cfi_command(ref id_cfi_state_t state,
+      input bit [31:0] address,input logic [7:0] command,input int unsigned sector_words);
+    bit first_address,second_address,id_select;
+    first_address=address[10:0]==UNLOCK_FIRST[10:0];
+    second_address=address[10:0]==UNLOCK_SECOND[10:0];
+    if(command inside {8'hf0,8'hff}) begin
+      state='0;
+      return 1;
+    end
+    id_select=!state.active && state.unlock_step==2 && command===8'h90;
+    if(first_address && (command===8'h98 || id_select)) begin
+      state.active=1;
+      state.unlock_step=0;
+      state.sector_base=address-address%sector_words;
+      return 1;
+    end
+    if(!state.active && first_address && command===8'haa) begin
+      state.unlock_step=1;
+      return 1;
+    end
+    if(!state.active && second_address && command===8'h55 && state.unlock_step==1) begin
+      state.unlock_step=2;
+      return 1;
+    end
+    state.unlock_step=0;
+    return 0;
+  endfunction
+endpackage
+
 interface hyperbus_if(input logic clk, rst_n);
   timeunit 1ns; timeprecision 1ps;
   // Only the active agent calls idle and transfer. Wire inputs to external pins.

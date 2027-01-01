@@ -47,7 +47,8 @@ task automatic transfer_segment(
   input logic [31:0] masks[$],
   output logic [31:0] responses[$],
   output int unsigned status,input realtime delays[8],
-  input bit adapt,input int unsigned max_ck,output int unsigned used,initial_ck
+  input bit adapt,input int unsigned max_ck,output int unsigned used,initial_ck,
+  input bit flash_command=0
 );
   status=0; responses.delete(); used=0; initial_ck=0;
   begin : execute_block
@@ -72,7 +73,7 @@ task automatic transfer_segment(
     cs_n=1; dq_oe=0; rwds_oe=0; tick(); status=4; return;
   end
   extra=latency_sample===1;
-  cycles=(cmd[46] && !cmd[47])?0:latency*((variable_latency && !extra)?1:2)-3;
+  cycles=(!cmd[47] && (cmd[46] || flash_command))?0:latency*((variable_latency && !extra)?1:2)-3;
   initial_ck=cycles+3;
   used=words.size();
   if(max_ck && (adapt || stall_ck)) begin
@@ -84,7 +85,7 @@ task automatic transfer_segment(
   dq_oe=0;
   repeat(cycles*2) begin tick(); ck=!ck; tick(); end
   if(!cmd[47]) begin
-    dq_oe=1; rwds_oe=!cmd[46];
+    dq_oe=1; rwds_oe=!(cmd[46] || flash_command);
     for(int i=0;i<used;i++) begin
       if(stop_after && i==stop_after) repeat(stop_ticks) tick();
       for(int j=1;j>=0;j--) begin
@@ -158,6 +159,45 @@ endtask
 function automatic bit [47:0] make_ca(input bit rd,reg_space,linear,input bit [31:0] word_address);
   return {rd,reg_space,linear,word_address[31:3],13'b0,word_address[2:0]};
 endfunction
+
+task automatic hyperflash_command(input logic [31:0] word_address,input logic [15:0] command,
+    output int unsigned status);
+  bit [47:0] ca;
+  logic [31:0] words[$],mask[$],responses[$];
+  int unsigned used,initial_ck;
+  realtime delays[8]='{default:0.0};
+  status=1;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({word_address,command})) return;
+  ca=make_ca(0,0,1,word_address);
+  words='{32'(command)};
+  transfer_segment(32'(ca[47:32]),ca[31:0],3,1,words,mask,responses,status,delays,0,0,used,initial_ck,1);
+  if(rst_n!==1) status=1;
+endtask
+
+task automatic hyperflash_read_id_cfi(input logic [31:0] sector_base,
+    input int unsigned word_count,read_latency,input bit autoselect,
+    output logic [31:0] words[$],output int unsigned status);
+  import hyperflash_id_pkg::*;
+  bit [47:0] ca;
+  logic [31:0] mask[$],responses[$];
+  int unsigned exit_status;
+  status=1; words.delete();
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({sector_base,word_count,read_latency}) || sector_base[10:0]!=0 ||
+     !(word_count inside {[19:256]}) || read_latency<3) return;
+  if(autoselect) begin
+    hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+    hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  end
+  hyperflash_command(sector_base|UNLOCK_FIRST,autoselect?16'h0090:16'h0098,status);
+  if(status) return;
+  ca=make_ca(1,0,1,sector_base);
+  repeat(word_count) words.push_back(0);
+  transfer_block(32'(ca[47:32]),ca[31:0],read_latency,1,words,mask,responses,status);
+  if(!status && {words[16][7:0],words[17][7:0],words[18][7:0]}!==24'h515259) status=4;
+  hyperflash_command(sector_base,16'h00f0,exit_status);
+  if(!status) status=exit_status;
+  if(status) words.delete();
+endtask
 // Select the center of the longest contiguous passing delay range.
 function automatic int center_tap(input bit passing[]);
   int longest,run,selected;

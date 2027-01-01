@@ -103,8 +103,26 @@ interface hyperbus_responder_if  (
   time max_cs=0;
   logic [15:0] mem_words[bit[31:0]],reg_words[bit[31:0]];
   logic [15:0] fill_value='1;
-  import hyperram64_pkg::*;
   bit hyperram64,hyperram128,deep_sleep,array_invalid,hybrid_recovery;
+  bit hyperflash;
+  int unsigned hyperflash_sector_words;
+  logic [15:0] hyperflash_id_image[$];
+  hyperflash_id_pkg::id_cfi_state_t hyperflash_id;
+
+  function automatic bit configure_hyperflash(input longint unsigned words,
+      input int unsigned sector_words,const ref logic [15:0] id_cfi_image[$]);
+    if(running || hyperram64 || hyperram128 || !words || words>64'h100000000 ||
+       sector_words<2048 || (sector_words & (sector_words-1)) || words%sector_words ||
+       !(id_cfi_image.size() inside {[19:256]})) return 0;
+    if({id_cfi_image[16][7:0],id_cfi_image[17][7:0],id_cfi_image[18][7:0]}!==24'h515259) return 0;
+    mapped=1; hyperflash=1;
+    capacity_words=words;
+    hyperflash_sector_words=sector_words;
+    hyperflash_id_image=id_cfi_image;
+    hyperflash_id='0;
+    return 1;
+  endfunction
+  import hyperram64_pkg::*;
   realtime nominal_refresh_ns=4000.0,next_refresh_ns,entry_ns,ready_ns;
   realtime refresh_busy_duration_ns,refresh_busy_until_ns,refresh_idle_since_ns;
   longint unsigned refresh_rows_started;
@@ -289,6 +307,11 @@ interface hyperbus_responder_if  (
     return 0;
   endfunction
   function automatic logic[15:0] mapped_value(input bit reg_space,input bit[31:0] addr);
+    if(hyperflash && hyperflash_id.active) begin
+      if(addr>=hyperflash_id.sector_base && addr-hyperflash_id.sector_base<hyperflash_id_image.size())
+        return hyperflash_id_image[addr-hyperflash_id.sector_base];
+      return 'x;
+    end
     if(reg_space) return reg_words.exists(addr)?reg_words[addr]:fill_value;
     if(mem_words.exists(addr)) return mem_words[addr];
     if(array_invalid ||
@@ -352,7 +375,8 @@ interface hyperbus_responder_if  (
         int cycles;
         int unsigned access_latency;
         bit extra;
-        if(rwds_schedule.size()) begin
+        if(hyperflash) extra=0;
+        else if(rwds_schedule.size()) begin
           bit requested_extra;
           requested_extra=rwds_schedule.pop_front();
           extra=hyperram128 || fixed_latency || requested_extra;
@@ -371,9 +395,12 @@ interface hyperbus_responder_if  (
         for(int i=5;i>=0;i--) begin @(ck); ca[8*i+:8]=dq_in; end
         ca_done=1;
         q.write=!ca[47]; q.address={ca[44:16],ca[2:0]}; q.meta=ca[47:45];
-        rwds_oe=0; rwds_out=0;
+        rwds_oe=hyperflash && q.write; rwds_out=0;
         if($isunknown(ca)) begin q.code[1]=1; wait(1'b0); end
-        q.deferred_write=mapped && commit_on_cs && q.write && !ca[46];
+        if(hyperflash && (ca[46] || ca[15:3]!=0 || q.address>=capacity_words)) begin
+          q.rejected_address=q.address; q.code[5]=1; wait(1'b0);
+        end
+        q.deferred_write=!hyperflash && mapped && commit_on_cs && q.write && !ca[46];
         if(hyperram64 && (ca[15:3]!=0 ||
             (ca[46] && (!valid_register(q.address,hyperram128) || (q.write && !ca[45]))) ||
             (!ca[46] && q.address>=device_words(hyperram128)))) begin
@@ -396,7 +423,7 @@ interface hyperbus_responder_if  (
           if(take_key({ca[46],q.address[31:0]},match)) r=match;
         end
         access_latency=(hyperram128 && q.address[22])?latency_of(reg_words[UPPER_DIE+CR0]):latency;
-        cycles=(ca[46] && q.write)?0:access_latency*(extra?2:1)-3;
+        cycles=((ca[46] || hyperflash) && q.write)?0:access_latency*(extra?2:1)-3;
         q.delay_cycles=cycles+3;
         repeat(2*cycles) @(ck);
         if(q.write) begin
@@ -406,19 +433,19 @@ interface hyperbus_responder_if  (
             longint unsigned effective;
             int unsigned err;
             @(ck);
-            effective=extended_address(q,q.data.size());
+            effective=hyperflash ? q.address+q.data.size() : extended_address(q,q.data.size());
             err=address_error(q,effective);
             if(err) begin
               q.rejected_address=effective; q.code[err]=1; wait(1'b0);
             end
             half_word=1; v[15:8]=dq_in; m[1]=rwds_in;
             @(ck); half_word=0; v[7:0]=dq_in; m[0]=rwds_in;
-            if(ca[46]) m=0;
+            if(ca[46] || hyperflash) m=0;
             else if($isunknown(m)) q.code[3]=1;
             q.side.push_back(effective[31:0]);
             if(q.deferred_write) for(int k=0;k<2;k++)
               if(m[k]===0 && $isunknown(v[8*k+:8])) q.code[10]=1;
-            if(mapped && !(hyperram64 && ca[46])) begin
+            if(!hyperflash && mapped && !(hyperram64 && ca[46])) begin
               bit [31:0] addr;
               logic [15:0] merged;
               addr=effective[31:0];
@@ -498,6 +525,13 @@ interface hyperbus_responder_if  (
     if(max_cs && $time-selected_at>max_cs) q.code[2]=1;
     if(!ca_done || half_word || (!q.count && !q.code[11]) || (q.meta[1] && q.write && q.count!=1))
       q.code[1]=1;
+    if(hyperflash && q.write) begin
+      if(!q.code && (q.count!=1 || !hyperflash_id_pkg::apply_id_cfi_command(hyperflash_id,q.address[31:0],
+                                                                           q.data[0][7:0],hyperflash_sector_words)))
+        q.code[5]=1;
+      if(q.code)
+        hyperflash_id.unlock_step=0;
+    end
     // A malformed multiword write must never partially reconfigure the link.
     if(hyperram64 && q.meta[1] && q.write && !q.code) begin
       if(!valid_write(q.address,q.data[0][15:0],hyperram128)) q.code[5]=1;
@@ -536,6 +570,9 @@ interface hyperbus_responder_if  (
     if(running) $fatal(1,"Responder already active");
     if(capacity_words>64'h100000000 || ((commit_on_cs || memory_windows.size()) && !mapped))
       $fatal(1,"Invalid HyperBus storage policy");
+    if(hyperflash && (hyperram64 || hyperram128 || !mapped || !hyperflash_sector_words ||
+                     commit_on_cs || memory_windows.size()))
+      $fatal(1,"Invalid HyperFlash ID-CFI profile");
     running=1;
     idle();
     forever begin
@@ -549,6 +586,7 @@ interface hyperbus_responder_if  (
       join_any
       disable fork;
       idle();
+      if(hyperflash) hyperflash_id='0;
       if(hyperram64) begin
         time recovery;
         recovery=0;

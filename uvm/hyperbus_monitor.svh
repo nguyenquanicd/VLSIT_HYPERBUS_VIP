@@ -15,6 +15,8 @@ class hyperbus_transfer extends uvm_sequence_item;
   logic [31:0] effective[$];
   int unsigned ck_edges=0,active_clock_stops=0;
   bit timed_read;
+  bit hyperflash_id_cfi;
+  bit [31:0] hyperflash_sector_base;
   int unsigned payload_edges=0,strobe_count=0;
   bit [7:0] late_lanes,unknown_lanes;
   string reason;
@@ -32,6 +34,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     malformed=source.malformed;
     start_cycle=source.start_cycle;
     timed_read=source.timed_read; payload_edges=source.payload_edges;
+    hyperflash_id_cfi=source.hyperflash_id_cfi; hyperflash_sector_base=source.hyperflash_sector_base;
     strobe_count=source.strobe_count;
     late_lanes=source.late_lanes; unknown_lanes=source.unknown_lanes;
     words=source.words;
@@ -58,6 +61,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     if(register_space!==other.register_space) return 0;
     if(linear!==other.linear) return 0;
     if(extra_latency!==other.extra_latency) return 0;
+    if(hyperflash_id_cfi!=other.hyperflash_id_cfi || hyperflash_sector_base!=other.hyperflash_sector_base) return 0;
     if(masks!==other.masks || effective!==other.effective ||
        ck_edges!=other.ck_edges || active_clock_stops!=other.active_clock_stops) return 0;
     return 1;
@@ -97,6 +101,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("register_space",register_space,$bits(register_space),UVM_HEX);
     recorder.record_field("linear",linear,$bits(linear),UVM_HEX);
     recorder.record_field("extra_latency",extra_latency,$bits(extra_latency),UVM_HEX);
+    recorder.record_field("hyperflash_id_cfi",hyperflash_id_cfi,1,UVM_BIN);
+    recorder.record_field("hyperflash_sector_base",hyperflash_sector_base,32,UVM_HEX);
     recorder.record_field("ck_edges",ck_edges,32,UVM_DEC);
     recorder.record_field("active_clock_stops",active_clock_stops,32,UVM_DEC);
     foreach(effective[i]) recorder.record_field($sformatf("effective[%0d]",i),effective[i],32,UVM_HEX);
@@ -213,6 +219,7 @@ class hyperbus_monitor extends uvm_monitor;
 
   transfer_t frame;
   logic old_ck,old_rwds;
+  hyperflash_id_pkg::id_cfi_state_t observed_hyperflash_id;
   bit data_ck_low;
   realtime data_ck_fall_ns;
   function bit hyperram_profile();
@@ -306,6 +313,7 @@ class hyperbus_monitor extends uvm_monitor;
   function void flush_decoder();
     if(captures.size()) captures[$].closed=1;
     captures.delete(); frame=null; old_ck=0; old_rwds=0;
+    observed_hyperflash_id='0;
   endfunction
 
   function void append_payload(logic [7:0] value,logic rwds_mask);
@@ -320,7 +328,7 @@ class hyperbus_monitor extends uvm_monitor;
       origin=frame.address-frame.address%wrap;
       if(hyperram_profile() && frame.register_space)
         effective=frame.address;
-      else if(frame.linear || frame.register_space)
+      else if(frame.linear || frame.register_space || (cfg.monitor_hyperflash_sector_words && frame.write_en))
         effective=frame.address+index;
       else if((hyperram_profile()?!cr0[2]:cfg.monitor_hybrid) && index>=wrap)
         effective=origin+index;
@@ -349,7 +357,8 @@ class hyperbus_monitor extends uvm_monitor;
         frame.malformed=1; frame.reason="memory window crossed under CS";
       end
       frame.words.push_back({first_byte,value});
-      frame.masks.push_back(frame.write_en && !frame.register_space?{first_mask,rwds_mask}:0);
+      frame.masks.push_back(frame.write_en && !frame.register_space &&
+                            !cfg.monitor_hyperflash_sector_words?{first_mask,rwds_mask}:0);
     end
     payload_bytes++;
   endfunction
@@ -409,6 +418,16 @@ class hyperbus_monitor extends uvm_monitor;
           frame.malformed=1; frame.reason="CS low time exceeded";
         end
         if(hyperram_profile()) observe_register();
+        if(cfg.monitor_hyperflash_sector_words) begin
+          if(frame.write_en && !frame.malformed &&
+             (frame.words.size()!=1 || !hyperflash_id_pkg::apply_id_cfi_command(observed_hyperflash_id,
+               frame.address,frame.words[0][7:0],cfg.monitor_hyperflash_sector_words))) begin
+            frame.malformed=1; frame.reason="Invalid HyperFlash ID-CFI command";
+          end
+          if(frame.write_en && frame.malformed) observed_hyperflash_id.unlock_step=0;
+          frame.hyperflash_id_cfi=observed_hyperflash_id.active;
+          frame.hyperflash_sector_base=observed_hyperflash_id.sector_base;
+        end
         publish(frame); frame=null;
       end
       return;
@@ -436,6 +455,9 @@ class hyperbus_monitor extends uvm_monitor;
         frame.write_en=!frame.ca[47]; frame.register_space=frame.ca[46];
         frame.timed_read=cfg.monitor_use_rwds && frame.ca[47]===1;
         frame.linear=frame.ca[45]; frame.address={frame.ca[44:16],frame.ca[2:0]};
+        if(cfg.monitor_hyperflash_sector_words && (frame.register_space || frame.ca[15:3]!==0)) begin
+          frame.malformed=1; frame.reason="Invalid HyperFlash CA";
+        end
         if(!frame.register_space && !$isunknown(frame.ca) &&
            hyperbus_memory_pkg::window_error(cfg.monitor_windows,frame.address,frame.address,frame.write_en)) begin
           frame.malformed=1; frame.reason="memory window denies access";
@@ -444,7 +466,7 @@ class hyperbus_monitor extends uvm_monitor;
            (frame.register_space && !hyperram64_pkg::valid_register(frame.address,cfg.monitor_hyperram128)) ||
            (!frame.register_space &&
             frame.address>=hyperram64_pkg::device_words(cfg.monitor_hyperram128)))) frame.malformed=1;
-        if(!(frame.register_space && frame.write_en)) begin
+        if(!(frame.write_en && (frame.register_space || cfg.monitor_hyperflash_sector_words))) begin
           int latency;
           logic [15:0] cr0;
           cr0=observed_config0(frame.address);
@@ -472,7 +494,10 @@ class hyperbus_monitor extends uvm_monitor;
     if(frame.timed_read) return;
     valid=frame.write_en?clock_edge && p.dq_oe:strobe;
     if(!valid) return;
-    if(frame.write_en && !frame.register_space && $isunknown(p.rwds_out)) begin
+    if(frame.write_en && cfg.monitor_hyperflash_sector_words && p.rwds_oe!==0) begin
+      frame.malformed=1; frame.reason="Controller drove RWDS during HyperFlash command";
+    end
+    if(frame.write_en && !frame.register_space && !cfg.monitor_hyperflash_sector_words && $isunknown(p.rwds_out)) begin
       frame.malformed=1; frame.reason="unknown write mask";
     end
     value=frame.write_en?p.dq_out:p.dq_in;

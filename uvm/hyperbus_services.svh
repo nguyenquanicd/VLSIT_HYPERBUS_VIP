@@ -23,6 +23,25 @@ class hyperbus_service_seq #(type CMD=hyperbus_item) extends uvm_sequence #(hype
   endtask
 endclass
 
+class hyperbus_hyperflash_id_cfi_cmd extends hyperbus_service_item;
+  logic [31:0] p_sector_base=0;
+  int unsigned p_word_count='h7a,p_read_latency=16;
+  bit p_autoselect;
+  logic [31:0] p_words[$];
+  `uvm_object_utils_begin(hyperbus_hyperflash_id_cfi_cmd)
+    `uvm_field_int(p_sector_base,UVM_DEFAULT)
+    `uvm_field_int(p_word_count,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_autoselect,UVM_DEFAULT)
+    `uvm_field_queue_int(p_words,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_id_cfi_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_read_id_cfi(p_sector_base,p_word_count,p_read_latency,p_autoselect,p_words,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_id_cfi_cmd) hyperbus_hyperflash_id_cfi_seq;
+
 class hyperbus_train_read_cmd extends hyperbus_service_item;
   `uvm_object_utils(hyperbus_train_read_cmd)
   bit[31:0] p_address; // input

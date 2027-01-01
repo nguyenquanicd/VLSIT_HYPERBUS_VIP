@@ -1,0 +1,17 @@
+# HyperFlash array reads and ID-CFI overlay
+
+The HyperFlash profile follows the S26KL/S26KS-S memory-space transaction format. Reads reuse the HyperBus CA and RWDS data path. A command write uses one 16-bit word on the first two CK edges after CA. The controller leaves RWDS undriven. The target drives it low during command writes. Set the controller and responder to the same read latency for the selected part. [Infineon S26KL/S26KS-S HyperFlash datasheet, read and write operations](https://www.infineon.com/assets/row/public/documents/10/49/infineon-512mb-64mb256mb-32mb128mb-16mb1-8v-3-datasheet-en.pdf#page=15)
+
+## Responder configuration
+
+Before `serve()`, call `configure_hyperflash(capacity_words, sector_words, id_cfi_image)` and check its return value. Supply the selected part's ID and CFI words indexed from the sector base. The image must contain `Q`, `R` and `Y` in the low bytes of words `10h` through `12h`. This profile uses uniform sectors, with `sector_words` a power of two of at least 2,048 words that divides capacity. Preload array data through `mem_words` as needed.
+
+`98h` at word offset `555h` enters the ID-CFI overlay for the addressed sector. The Autoselect sequence `AAh@555h`, `55h@2AAh`, `90h@555h` enters the same overlay. The last address determines the selected sector. `F0h`, `FFh` and hardware reset return the target to array reads. Unspecified overlay locations are unknown in simulation. Command transactions preserve the array contents. [Infineon command sequences and ID-CFI overlay rules](https://www.infineon.com/assets/row/public/documents/10/49/infineon-512mb-64mb256mb-32mb128mb-16mb1-8v-3-datasheet-en.pdf#page=76)
+
+## Controller and monitor
+
+Call `hyperflash_read_id_cfi(sector_base, word_count, read_latency, autoselect, words, status)` or run `hyperbus_hyperflash_id_cfi_seq`. Pass a sector-aligned word address and request at least 19 words. The service enters the requested mode, reads the image prefix, checks `QRY` and attempts to exit even if the read fails. Status 4 indicates a mismatching signature. `hyperflash_command` exposes a single no-latency command frame to callers that own the controller port.
+
+Set `monitor_hyperflash_sector_words` to the same sector size to capture no-latency writes without a byte mask. The passive transfer carries `hyperflash_id_cfi` and `hyperflash_sector_base` after a decoded overlay command. Set `monitor_latency` and `monitor_capacity_words` to the target's values.
+
+Program, erase and pollable operation status are open milestones. Gate review and runtime qualification are deferred.
