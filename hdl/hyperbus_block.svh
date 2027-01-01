@@ -399,6 +399,85 @@ task automatic hyperflash_program(input logic [31:0] address,input logic [31:0] 
   else if(!status && (flash_status & (SR_PROGRAM_FAIL | SR_BUFFER_ABORT))) status=6;
 endtask
 
+task automatic hyperflash_enter_ssr(input logic [31:0] sector_base,
+    input int unsigned read_latency,polls,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] flash_status;
+  status=1;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({sector_base,read_latency,polls}) ||
+     sector_base[10:0]!=0 || !(read_latency inside {[5:16]}) || !polls) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  if($isunknown(flash_status[2])) begin status=4; return; end
+  if(flash_status[2]) begin status=6; return; end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(sector_base|UNLOCK_FIRST,16'h0088,status);
+endtask
+
+task automatic hyperflash_read_ssr(input logic [31:0] sector_base,
+    input int unsigned offset,word_count,read_latency,polls,
+    output logic [15:0] data[$],output int unsigned status);
+  import hyperflash_pkg::*;
+  int unsigned exit_status;
+  status=1; data.delete();
+  if($isunknown({offset,word_count}) || offset>=SSR_WORDS || !word_count ||
+     word_count>SSR_WORDS-offset) return;
+  hyperflash_enter_ssr(sector_base,read_latency,polls,status); if(status) return;
+  hyperflash_read_burst(sector_base+offset,word_count,read_latency,1,0,data,status);
+  hyperflash_command(0,16'h00f0,exit_status);
+  if(!status) status=exit_status;
+endtask
+
+task automatic hyperflash_program_ssr(input logic [31:0] sector_base,
+    input int unsigned offset,sector_words,read_latency,polls,
+    input logic [15:0] data[$],input bit buffered,
+    output logic [15:0] flash_status,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] original[$],actual[$];
+  logic [31:0] payload[$];
+  int unsigned exit_status;
+  status=1; flash_status='x;
+  if($isunknown({sector_base,offset,sector_words}) || sector_words<2048 ||
+     (sector_words & (sector_words-1)) || sector_base%sector_words ||
+     offset>=SSR_WORDS || !data.size() || data.size()>SSR_WORDS-offset ||
+     data.size()>WRITE_BUFFER_WORDS-int'(offset[7:0])) return;
+  foreach(data[i]) begin
+    if($isunknown(data[i])) return;
+    payload.push_back(32'(data[i]));
+  end
+  hyperflash_enter_ssr(sector_base,read_latency,polls,status); if(status) return;
+  hyperflash_read_burst(sector_base+offset,data.size(),read_latency,1,0,original,status);
+  if(!status) begin
+    foreach(original[i]) if($isunknown(original[i])) status=4;
+  end
+  if(!status) hyperflash_program(sector_base+offset,payload,buffered,sector_words,read_latency,polls,
+                                 flash_status,status);
+  if(!status) begin
+    hyperflash_read_burst(sector_base+offset,data.size(),read_latency,1,0,actual,status);
+    if(!status) begin
+      foreach(actual[i]) if(actual[i]!==(original[i] & data[i])) status=$isunknown(actual[i])?4:6;
+    end
+  end
+  if(flash_status[3]===1) begin
+    hyperflash_command(UNLOCK_FIRST,16'h00aa,exit_status);
+    if(!exit_status) hyperflash_command(UNLOCK_SECOND,16'h0055,exit_status);
+    if(!exit_status) hyperflash_command(UNLOCK_FIRST,16'h00f0,exit_status);
+  end else hyperflash_command(0,16'h00f0,exit_status);
+  if(!status) status=exit_status;
+endtask
+
+task automatic hyperflash_lock_ssr_region(input logic [31:0] sector_base,
+    input int unsigned region,sector_words,read_latency,polls,
+    output logic [15:0] flash_status,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] mask[$];
+  status=1; flash_status='x;
+  if($isunknown(region) || region>=SSR_WORDS/SSR_REGION_WORDS) return;
+  mask='{~(16'h0001 << (region%16))};
+  hyperflash_program_ssr(sector_base,SSR_LOCK_LOW+region/16,sector_words,read_latency,polls,
+                         mask,0,flash_status,status);
+endtask
+
 task automatic hyperflash_erase(input logic [31:0] sector_address,input bit chip_erase,
     input int unsigned read_latency,polls,output logic [15:0] flash_status,
     output int unsigned status,input bit wait_for_completion=1);

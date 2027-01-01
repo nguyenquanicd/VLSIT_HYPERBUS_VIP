@@ -213,6 +213,45 @@ class hyperbus_hyperflash_read_burst_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_read_burst_cmd) hyperbus_hyperflash_read_burst_seq;
 
+class hyperbus_hyperflash_ssr_cmd extends hyperbus_service_item;
+  typedef hyperflash_pkg::ssr_request_t request_t;
+  request_t p_request=hyperflash_pkg::READ_SSR;
+  logic [31:0] p_sector_base=0;
+  int unsigned p_offset=0,p_word_count=8,p_region=1;
+  int unsigned p_sector_words=131072,p_read_latency=16,p_polls=4096;
+  logic [15:0] p_data[$],p_flash_status;
+  bit p_buffered;
+  `uvm_object_utils_begin(hyperbus_hyperflash_ssr_cmd)
+    `uvm_field_enum(request_t,p_request,UVM_DEFAULT)
+    `uvm_field_int(p_sector_base,UVM_DEFAULT)
+    `uvm_field_int(p_offset,UVM_DEFAULT)
+    `uvm_field_int(p_word_count,UVM_DEFAULT)
+    `uvm_field_int(p_region,UVM_DEFAULT)
+    `uvm_field_int(p_sector_words,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+    `uvm_field_queue_int(p_data,UVM_DEFAULT)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_buffered,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_ssr_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    p_flash_status='x;
+    case(p_request)
+      hyperflash_pkg::READ_SSR:
+        bus.hyperflash_read_ssr(p_sector_base,p_offset,p_word_count,p_read_latency,p_polls,p_data,status);
+      hyperflash_pkg::PROGRAM_SSR:
+        bus.hyperflash_program_ssr(p_sector_base,p_offset,p_sector_words,p_read_latency,p_polls,
+                                   p_data,p_buffered,p_flash_status,status);
+      hyperflash_pkg::LOCK_SSR_REGION:
+        bus.hyperflash_lock_ssr_region(p_sector_base,p_region,p_sector_words,p_read_latency,p_polls,
+                                       p_flash_status,status);
+      default: status=1;
+    endcase
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_ssr_cmd) hyperbus_hyperflash_ssr_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;

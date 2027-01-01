@@ -121,6 +121,12 @@ package hyperflash_pkg;
     bit [1:0] unlock_step;
     bit [31:0] sector_base;
   } id_cfi_state_t;
+  typedef struct packed {
+    bit active,legacy_exit_pending;
+    bit [31:0] sector_base;
+    id_cfi_state_t decode;
+  } ssr_state_t;
+  typedef enum {READ_SSR, PROGRAM_SSR, LOCK_SSR_REGION} ssr_request_t;
   typedef enum bit [1:0] {PROTECTION_ARRAY, PROTECTION_DYB, PROTECTION_PPB,
                           PROTECTION_PPB_LOCK} protection_space_t;
   typedef enum bit [1:0] {PROTECTION_IDLE, PROTECTION_WRITE, PROTECTION_ERASE,
@@ -155,6 +161,8 @@ package hyperflash_pkg;
 
   localparam bit [31:0] UNLOCK_FIRST=32'h555, UNLOCK_SECOND=32'h2aa;
   localparam int unsigned WRITE_BUFFER_WORDS=256;
+  localparam int unsigned SSR_WORDS=512,SSR_REGION_WORDS=16;
+  localparam int unsigned SSR_ID_WORDS=8,SSR_LOCK_LOW=8,SSR_LOCK_HIGH=9;
   localparam bit [15:0] SR_READY=16'h0080,SR_PROGRAM_FAIL=16'h0010,SR_BUFFER_ABORT=16'h0008;
   localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
   localparam bit [15:0] SR_PROTECTION_FAIL=16'h0002;
@@ -492,6 +500,49 @@ package hyperflash_pkg;
         (address[10:0]==UNLOCK_SECOND[10:0] && command===8'h55 && id.unlock_step==1)))
       return CMD_INVALID;
     return apply_id_cfi_command(id,address,command,sector_words) ? CMD_OTHER : CMD_INVALID;
+  endfunction
+
+  function automatic bit enter_ssr(ref ssr_state_t ssr,ref id_cfi_state_t id,
+      input program_state_t program_cfg,input bit [31:0] address,
+      const ref logic [31:0] words[$],input int unsigned sector_words);
+    if(id.active || id.unlock_step!=2 || program_cfg.phase!=PROGRAM_IDLE ||
+       program_cfg.aborted || program_cfg.erase_step || words.size()!=1 ||
+       address[10:0]!=UNLOCK_FIRST[10:0] || words[0][7:0]!==8'h88) return 0;
+    id.unlock_step=0;
+    ssr='0;
+    ssr.active=1;
+    ssr.sector_base=address-address%sector_words;
+    return 1;
+  endfunction
+
+  function automatic flash_action_t decode_ssr_command(ref ssr_state_t ssr,
+      ref program_state_t program_cfg,input bit [31:0] address,
+      const ref logic [31:0] words[$],input int unsigned sector_words);
+    flash_action_t action;
+    logic [7:0] command;
+    if(ssr.legacy_exit_pending) begin
+      ssr.legacy_exit_pending=0;
+      if(words.size()!=1 || words[0][7:0]!==8'h00) return CMD_INVALID;
+      program_cfg='0;
+      ssr='0;
+      return CMD_RESET;
+    end
+    if(program_cfg.phase==PROGRAM_IDLE && words.size()==1) begin
+      command=words[0][7:0];
+      if(program_cfg.aborted && command===8'h71) return CMD_INVALID;
+      if(address[10:0]==UNLOCK_FIRST[10:0] && ssr.decode.unlock_step==2 && command===8'h90) begin
+        ssr.legacy_exit_pending=1;
+        ssr.decode.unlock_step=0;
+        return CMD_OTHER;
+      end
+      if(!(command inside {8'haa,8'h55,8'ha0,8'h25,8'h70,8'h71,8'hf0,8'hff})) begin
+        ssr.decode.unlock_step=0;
+        return CMD_INVALID;
+      end
+    end
+    action=decode_flash_command(ssr.decode,program_cfg,address,words,sector_words);
+    if(action==CMD_RESET) ssr='0;
+    return action;
   endfunction
 endpackage
 
