@@ -55,3 +55,7 @@ See [single-die HyperRAM](hyperram64.md) for register-driven latency, burst sett
 ## Passive lane timing
 
 See [Sample HyperBus reads on RWDS with independent passive DQ lane delays](passive_lanes.md). Runtime qualification remains NOT_RUN.
+
+## Memory windows and burst splitting
+
+See [HyperBus memory windows and burst splitting](memory_windows.md). Runtime qualification remains NOT_RUN.

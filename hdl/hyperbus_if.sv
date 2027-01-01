@@ -39,6 +39,39 @@ package hyperram64_pkg;
   endfunction
 endpackage
 
+package hyperbus_memory_pkg;
+  timeunit 1ns; timeprecision 1ps;
+  typedef struct packed {
+    bit [31:0] low,high;
+    bit readable,writable,defer_writes;
+  } memory_window_t;
+  typedef memory_window_t memory_windows_t[$];
+
+  function automatic bit valid_window(const ref memory_windows_t windows,input logic [31:0] low,high);
+    if($isunknown({low,high}) || low>high) return 0;
+    foreach(windows[i])
+      if(low<=windows[i].high && high>=windows[i].low) return 0;
+    return 1;
+  endfunction
+
+  function automatic int find_window(const ref memory_windows_t windows,input longint unsigned word_address);
+    foreach(windows[i])
+      if(word_address>=windows[i].low && word_address<=windows[i].high) return i;
+    return -1;
+  endfunction
+
+  function automatic int unsigned window_error(const ref memory_windows_t windows,
+      input longint unsigned first,word_address,input bit wr);
+    int index;
+    if(!windows.size()) return 0;
+    index=find_window(windows,first);
+    if(index<0) return 11;
+    if(wr?!windows[index].writable:!windows[index].readable) return 11;
+    if(word_address<windows[index].low || word_address>windows[index].high) return 8;
+    return 0;
+  endfunction
+endpackage
+
 interface hyperbus_if(input logic clk, rst_n);
   timeunit 1ns; timeprecision 1ps;
   // Only the active agent calls idle and transfer. Wire inputs to external pins.

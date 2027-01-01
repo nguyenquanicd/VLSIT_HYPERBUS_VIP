@@ -79,6 +79,14 @@ interface hyperbus_responder_if  (
   int unsigned boundary_words;
   longint unsigned capacity_words=0;
   bit commit_on_cs=0;
+  hyperbus_memory_pkg::memory_windows_t memory_windows;
+
+  function automatic bit add_memory_window(input logic [31:0] low,high,
+      input bit readable=1,writable=1,defer_writes=0);
+    if(running || !hyperbus_memory_pkg::valid_window(memory_windows,low,high)) return 0;
+    memory_windows.push_back('{low,high,readable,writable,defer_writes});
+    return 1;
+  endfunction
   longint unsigned rejected_bursts,rolled_back_bursts;
   function automatic bit crosses_region(input longint unsigned base,addr);
     if(!boundary_words) return 0;
@@ -132,6 +140,7 @@ interface hyperbus_responder_if  (
       if(hyperram64 && addr>=64'h400000) return 5;
       if(capacity_words && addr>=capacity_words) return 9;
       if(crosses_region(q.address,addr)) return 8;
+      return hyperbus_memory_pkg::window_error(memory_windows,q.address,addr,q.write);
     end
     return 0;
   endfunction
@@ -200,6 +209,14 @@ interface hyperbus_responder_if  (
             (ca[46] && (!(q.address inside {ID0,ID1,CR0,CR1}) || (q.write && !ca[45]))) ||
             (!ca[46] && q.address>=64'h400000))) begin
           q.rejected_address=q.address; q.code[5]=1; wait(1'b0);
+        end
+        if(mapped && !ca[46] && memory_windows.size()) begin
+          int window_index;
+          if(hyperbus_memory_pkg::window_error(memory_windows,q.address,q.address,q.write)) begin
+            q.rejected_address=q.address; q.code[11]=1; wait(1'b0);
+          end
+          window_index=hyperbus_memory_pkg::find_window(memory_windows,q.address);
+          if(q.write && memory_windows[window_index].defer_writes) q.deferred_write=1;
         end
         if(!mapped && !q.write) begin
           packet match;
@@ -279,7 +296,7 @@ interface hyperbus_responder_if  (
     disable fork;
     q.count=q.data.size();
     if(max_cs && $time-selected_at>max_cs) q.code[2]=1;
-    if(!ca_done || half_word || !q.count || (q.meta[1] && q.write && q.count!=1))
+    if(!ca_done || half_word || (!q.count && !q.code[11]) || (q.meta[1] && q.write && q.count!=1))
       q.code[1]=1;
     // A malformed multiword write must never partially reconfigure the link.
     if(hyperram64 && q.meta[1] && q.write && !q.code) begin
@@ -298,13 +315,13 @@ interface hyperbus_responder_if  (
         q.rolled_back=1; rolled_back_bursts++;
       end
     end
-    if(q.code[9] || q.code[8] || q.code[5]) rejected_bursts++;
+    if(q.code[11] || q.code[9] || q.code[8] || q.code[5]) rejected_bursts++;
     idle(); notify_request(q);
   endtask
 
   task automatic serve();
     if(running) $fatal(1,"Responder already active");
-    if(capacity_words>64'h100000000 || (commit_on_cs && !mapped))
+    if(capacity_words>64'h100000000 || ((commit_on_cs || memory_windows.size()) && !mapped))
       $fatal(1,"Invalid HyperBus storage policy");
     running=1;
     idle();

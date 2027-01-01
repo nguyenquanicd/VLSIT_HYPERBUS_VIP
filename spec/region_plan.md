@@ -58,3 +58,7 @@ See [Resynchronize HyperRAM CR0 using independently known device latency](cr0_re
 ## HyperBus span recovery
 
 See [Continue independent HyperBus spans after selected RWDS failures](span_recovery.md). Runtime qualification remains NOT_RUN.
+
+## Memory windows and burst splitting
+
+See [HyperBus memory windows and burst splitting](memory_windows.md). Runtime qualification remains NOT_RUN.

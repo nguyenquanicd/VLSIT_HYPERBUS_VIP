@@ -311,6 +311,10 @@ class hyperbus_monitor extends uvm_monitor;
           frame.malformed=1; frame.reason="memory region crossed under CS";
         end
       end
+      if(!frame.register_space &&
+         hyperbus_memory_pkg::window_error(cfg.monitor_windows,frame.address,effective,frame.write_en)==8) begin
+        frame.malformed=1; frame.reason="memory window crossed under CS";
+      end
       frame.words.push_back({first_byte,value});
       frame.masks.push_back(frame.write_en && !frame.register_space?{first_mask,rwds_mask}:0);
     end
@@ -390,6 +394,10 @@ class hyperbus_monitor extends uvm_monitor;
         frame.write_en=!frame.ca[47]; frame.register_space=frame.ca[46];
         frame.timed_read=cfg.monitor_use_rwds && frame.ca[47]===1;
         frame.linear=frame.ca[45]; frame.address={frame.ca[44:16],frame.ca[2:0]};
+        if(!frame.register_space && !$isunknown(frame.ca) &&
+           hyperbus_memory_pkg::window_error(cfg.monitor_windows,frame.address,frame.address,frame.write_en)) begin
+          frame.malformed=1; frame.reason="memory window denies access";
+        end
         if(cfg.monitor_hyperram64 && (frame.ca[15:3] ||
            (frame.register_space && !(frame.address inside {0,1,'h800,'h801})) ||
            (!frame.register_space && frame.address>='h400000))) frame.malformed=1;

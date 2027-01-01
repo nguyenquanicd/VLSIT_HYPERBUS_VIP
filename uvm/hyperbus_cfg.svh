@@ -9,6 +9,12 @@ class hyperbus_cfg extends uvm_object;
   int unsigned monitor_wrap_words=16,monitor_max_ck=0;
   int unsigned monitor_boundary_words;
   longint unsigned monitor_capacity_words;
+  hyperbus_memory_pkg::memory_windows_t monitor_windows;
+  function bit add_monitor_window(input logic [31:0] low,high,input bit readable=1,writable=1);
+    if(!hyperbus_memory_pkg::valid_window(monitor_windows,low,high)) return 0;
+    monitor_windows.push_back('{low,high,readable,writable,1'b0});
+    return 1;
+  endfunction
   bit monitor_hybrid,monitor_hyperram64;
   time monitor_max_cs=0;
   bit monitor_use_rwds;

@@ -38,3 +38,7 @@ Under deferred writes a nonzero packet code discards the staged updates, includi
 - rejected_bursts counts completed packets with bit 5, 8 or 9. rolled_back_bursts counts completed rollbacks. Both persist across reset.
 
 See [segment planning](region_plan.md) for controller-side splitting. Runtime qualification remains NOT_RUN.
+
+## Memory windows and burst splitting
+
+See [HyperBus memory windows and burst splitting](memory_windows.md). Runtime qualification remains NOT_RUN.

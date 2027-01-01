@@ -485,6 +485,15 @@ task automatic byte_burst(input bit rd,input bit [32:0] start_byte,
                 bytes,enables,effective,chunks,last_initial_ck,completed,status);
 endtask
 
+hyperbus_memory_pkg::memory_windows_t memory_windows;
+
+function automatic bit add_memory_window(input logic [31:0] low,high,
+                                         input bit readable=1,writable=1);
+  if(!hyperbus_memory_pkg::valid_window(memory_windows,low,high)) return 0;
+  memory_windows.push_back('{low,high,readable,writable,1'b0});
+  return 1;
+endfunction
+
 task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
     input int unsigned burst_mode,wrap_words,latency,input bit variable_latency,
     input int unsigned max_ck,recovery_ticks,input bit high_byte_first,
@@ -511,6 +520,13 @@ task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
   offset=start_byte[0]; base=start_byte>>1;
   total=(64'(bytes.size())+offset+1)/2;
   if(span_word(base,total-1,burst_mode,wrap_words)>64'hffffffff) return;
+  if(memory_windows.size()) begin
+    for(int j=0;j<total;j++) begin
+      longint unsigned addr;
+      addr=span_word(base,j,burst_mode,wrap_words);
+      if(hyperbus_memory_pkg::window_error(memory_windows,addr,addr,!rd)) return;
+    end
+  end
   // Validate the worst case above, then prepare the largest possible
   // segment. RWDS can shorten it before the first data edge.
   limit=max_ck?max_ck-((adapt && variable_latency)?latency:2*latency):total;
@@ -534,6 +550,14 @@ task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
           if(span_word(base,index+j,burst_mode,wrap_words)/region_words!=first/region_words) begin
             n=j; break;
           end
+        end
+      end
+    end
+    if(memory_windows.size()) begin
+      for(int j=1;j<n;j++) begin
+        if(hyperbus_memory_pkg::window_error(memory_windows,first,
+             span_word(base,index+j,burst_mode,wrap_words),!rd)) begin
+          n=j; break;
         end
       end
     end
