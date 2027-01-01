@@ -231,6 +231,51 @@ task automatic hyperflash_interrupt_access(input hyperflash_pkg::interrupt_acces
   end else hyperflash_command(0,value | ~defined_bits,status);
 endtask
 
+task automatic hyperflash_configuration(input hyperflash_pkg::config_request_t request,
+    input logic [15:0] value,input int unsigned read_latency,polls,
+    output logic [15:0] result,flash_status,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] selector,fail_mask;
+  status=1; result='x; flash_status='x; fail_mask=0;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({read_latency,polls}) ||
+     read_latency<3 || !polls) return;
+  case(request)
+    READ_VCR: selector=16'h00c7;
+    READ_NVCR: selector=16'h00c6;
+    LOAD_VCR: selector=16'h0038;
+    PROGRAM_NVCR: begin selector=16'h0039; fail_mask=SR_PROGRAM_FAIL | SR_PROTECTION_FAIL; end
+    ERASE_NVCR: begin selector=16'h00c8; fail_mask=SR_ERASE_FAIL | SR_PROTECTION_FAIL; end
+    default: return;
+  endcase
+  if((request inside {LOAD_VCR,PROGRAM_NVCR}) && !valid_flash_config(value)) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  if($isunknown(flash_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND))) begin status=4; return; end
+  if(flash_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND)) begin status=6; return; end
+  if(fail_mask) begin
+    hyperflash_command(UNLOCK_FIRST,16'h0071,status); if(status) return;
+  end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,selector,status); if(status) return;
+  case(request)
+    READ_VCR,READ_NVCR: begin
+      hyperflash_read_word(0,read_latency,result,status);
+      if(!status && $isunknown(result)) status=4;
+    end
+    LOAD_VCR,PROGRAM_NVCR: hyperflash_command(0,value,status);
+    default: ;
+  endcase
+  if(status || !fail_mask) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  if($isunknown(flash_status & fail_mask)) begin status=4; return; end
+  if(flash_status & fail_mask) begin status=6; return; end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,16'h00c6,status); if(status) return;
+  hyperflash_read_word(0,read_latency,result,status);
+  if(!status && result!==(request==ERASE_NVCR ? 16'hffff : value)) status=4;
+endtask
+
 task automatic hyperflash_read_ecc(input logic [31:0] address,input int unsigned read_latency,polls,
     input bit read_counter,clear_counter,output logic [15:0] ecc_status,error_count,
     output logic [31:0] trap_address,output int unsigned status);

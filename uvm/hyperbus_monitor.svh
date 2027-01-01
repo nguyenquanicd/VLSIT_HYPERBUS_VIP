@@ -19,6 +19,7 @@ class hyperbus_transfer extends uvm_sequence_item;
   bit hyperflash_blank_check;
   hyperflash_pkg::ecc_space_t hyperflash_ecc_space;
   bit hyperflash_ecc_register_read;
+  bit hyperflash_nvcr_erase;
   hyperflash_pkg::interrupt_access_t hyperflash_interrupt_access;
   hyperflash_pkg::protection_space_t hyperflash_protection_space;
   bit hyperflash_combined_protection_read;
@@ -45,6 +46,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     hyperflash_blank_check=source.hyperflash_blank_check;
     hyperflash_ecc_space=source.hyperflash_ecc_space;
     hyperflash_ecc_register_read=source.hyperflash_ecc_register_read;
+    hyperflash_nvcr_erase=source.hyperflash_nvcr_erase;
     hyperflash_interrupt_access=source.hyperflash_interrupt_access;
     hyperflash_protection_space=source.hyperflash_protection_space;
     hyperflash_combined_protection_read=source.hyperflash_combined_protection_read;
@@ -79,6 +81,7 @@ class hyperbus_transfer extends uvm_sequence_item;
        hyperflash_blank_check!=other.hyperflash_blank_check ||
        hyperflash_ecc_space!=other.hyperflash_ecc_space ||
        hyperflash_ecc_register_read!=other.hyperflash_ecc_register_read ||
+       hyperflash_nvcr_erase!=other.hyperflash_nvcr_erase ||
        hyperflash_interrupt_access!=other.hyperflash_interrupt_access ||
        hyperflash_protection_space!=other.hyperflash_protection_space ||
        hyperflash_combined_protection_read!=other.hyperflash_combined_protection_read) return 0;
@@ -125,8 +128,9 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("hyperflash_sector_base",hyperflash_sector_base,32,UVM_HEX);
     recorder.record_field("hyperflash_status_read",hyperflash_status_read,1,UVM_BIN);
     recorder.record_field("hyperflash_blank_check",hyperflash_blank_check,1,UVM_BIN);
-    recorder.record_field("hyperflash_ecc_space",hyperflash_ecc_space,2,UVM_DEC);
+    recorder.record_field("hyperflash_ecc_space",hyperflash_ecc_space,3,UVM_DEC);
     recorder.record_field("hyperflash_ecc_register_read",hyperflash_ecc_register_read,1,UVM_BIN);
+    recorder.record_field("hyperflash_nvcr_erase",hyperflash_nvcr_erase,1,UVM_BIN);
     recorder.record_field("hyperflash_interrupt_access",hyperflash_interrupt_access,3,UVM_DEC);
     recorder.record_field("hyperflash_protection_space",hyperflash_protection_space,2,UVM_DEC);
     recorder.record_field("hyperflash_combined_protection_read",hyperflash_combined_protection_read,1,UVM_BIN);
@@ -209,6 +213,9 @@ class hyperbus_monitor extends uvm_monitor;
     hyperbus_sample pkt;
     current_phase=phase;
     if(cfg.drain_time_ns) phase.phase_done.set_drain_time(this,cfg.drain_time_ns*1ns);
+    observed_hyperflash_nvcr=cfg.monitor_hyperflash_boot_nvcr;
+    observed_hyperflash_active_cr=observed_hyperflash_nvcr;
+    observed_hyperflash_config_timing=cfg.monitor_hyperflash_use_config_timing;
     flush_decoder();
     fork watch_strobes(); join_none
     forever begin
@@ -217,6 +224,8 @@ class hyperbus_monitor extends uvm_monitor;
       if(cfg.vif.mon.rst_n!==1) begin
         if(!in_reset) begin
           terminate_partial(1);
+          observed_hyperflash_active_cr=observed_hyperflash_nvcr;
+          if(observed_hyperflash_nvcr_updated) observed_hyperflash_config_timing=1;
           if(!observed_cr0[15] || ($realtime<wake_ready && !wake_hybrid_recovery))
             wake_ready=$realtime+150us;
           else if(observed_cr1[5] || $realtime<wake_ready)
@@ -252,6 +261,8 @@ class hyperbus_monitor extends uvm_monitor;
   hyperflash_pkg::ecc_state_t observed_hyperflash_ecc;
   hyperflash_pkg::interrupt_access_t observed_hyperflash_interrupt;
   bit observed_hyperflash_status_pending;
+  logic [15:0] observed_hyperflash_nvcr,observed_hyperflash_active_cr;
+  bit observed_hyperflash_config_timing,observed_hyperflash_nvcr_updated;
   bit data_ck_low;
   realtime data_ck_fall_ns;
   function bit hyperram_profile();
@@ -359,15 +370,22 @@ class hyperbus_monitor extends uvm_monitor;
       int unsigned index,wrap;
       logic [63:0] origin,effective;
       logic [15:0] cr0;
+      bit hybrid;
       cr0=observed_config0(frame.address);
       index=frame.words.size();
       wrap=hyperram_profile()?hyperram64_pkg::wrap_of(cr0):cfg.monitor_wrap_words;
+      hybrid=hyperram_profile()?!cr0[2]:cfg.monitor_hybrid;
+      if(cfg.monitor_hyperflash_sector_words && observed_hyperflash_config_timing) begin
+        if(hyperflash_pkg::flash_config_wrap(observed_hyperflash_active_cr))
+          wrap=hyperflash_pkg::flash_config_wrap(observed_hyperflash_active_cr);
+        if(wrap==32) hybrid=0;
+      end
       origin=frame.address-frame.address%wrap;
       if(hyperram_profile() && frame.register_space)
         effective=frame.address;
       else if(frame.linear || frame.register_space || (cfg.monitor_hyperflash_sector_words && frame.write_en))
         effective=frame.address+index;
-      else if((hyperram_profile()?!cr0[2]:cfg.monitor_hybrid) && index>=wrap)
+      else if(hybrid && index>=wrap)
         effective=origin+index;
       else effective=origin+(frame.address%wrap+index)%wrap;
       frame.effective.push_back(effective[31:0]);
@@ -497,7 +515,8 @@ class hyperbus_monitor extends uvm_monitor;
               observed_hyperflash_protection.combined_read=0;
               observed_hyperflash_ecc.register_read=0;
               observed_hyperflash_interrupt=hyperflash_pkg::IRQ_NONE;
-              if(observed_hyperflash_ecc.space inside {hyperflash_pkg::ECC_VCR_LOAD,hyperflash_pkg::ECC_VCR_READ})
+              if(observed_hyperflash_ecc.space inside {hyperflash_pkg::ECC_VCR_LOAD,hyperflash_pkg::ECC_VCR_READ,
+                  hyperflash_pkg::FLASH_NVCR_LOAD,hyperflash_pkg::FLASH_NVCR_READ})
                 observed_hyperflash_ecc='0;
             end else if(observe_hyperflash_interrupt_write()) begin
               observed_hyperflash_status_pending=0;
@@ -509,6 +528,12 @@ class hyperbus_monitor extends uvm_monitor;
               if(ecc_action==hyperflash_pkg::ECC_INVALID) action=hyperflash_pkg::CMD_INVALID;
               else if(ecc_action!=hyperflash_pkg::ECC_OTHER) begin
                 observed_hyperflash_status_pending=0;
+                frame.hyperflash_nvcr_erase=ecc_action==hyperflash_pkg::FLASH_ERASE_NVCR;
+                if(ecc_action==hyperflash_pkg::ECC_LOAD_VCR && observed_hyperflash_active_cr[11] &&
+                   hyperflash_pkg::valid_flash_config(frame.words[0][15:0])) begin
+                  observed_hyperflash_active_cr=frame.words[0][15:0];
+                  observed_hyperflash_config_timing=1;
+                end
                 if(observed_hyperflash_ecc.space!=hyperflash_pkg::ECC_ARRAY)
                   frame.hyperflash_ecc_space=observed_hyperflash_ecc.space;
               end else begin
@@ -550,7 +575,13 @@ class hyperbus_monitor extends uvm_monitor;
             observed_hyperflash_protection.combined_read=0;
             frame.hyperflash_ecc_register_read=observed_hyperflash_ecc.register_read;
             observed_hyperflash_ecc.register_read=0;
-            if(observed_hyperflash_ecc.space==hyperflash_pkg::ECC_VCR_READ) observed_hyperflash_ecc='0;
+            if(observed_hyperflash_ecc.space==hyperflash_pkg::FLASH_NVCR_READ && !frame.malformed &&
+               !$isunknown(frame.words[0][15:0])) begin
+              observed_hyperflash_nvcr_updated|=observed_hyperflash_nvcr!=frame.words[0][15:0];
+              observed_hyperflash_nvcr=frame.words[0][15:0];
+            end
+            if(observed_hyperflash_ecc.space inside {hyperflash_pkg::ECC_VCR_READ,hyperflash_pkg::FLASH_NVCR_READ})
+              observed_hyperflash_ecc='0;
           end
           frame.hyperflash_protection_space=observed_hyperflash_protection.space;
           frame.hyperflash_id_cfi=observed_hyperflash_id.active;
@@ -599,6 +630,9 @@ class hyperbus_monitor extends uvm_monitor;
           logic [15:0] cr0;
           cr0=observed_config0(frame.address);
           latency=hyperram_profile()?hyperram64_pkg::latency_of(cr0):cfg.monitor_latency;
+          if(cfg.monitor_hyperflash_sector_words && observed_hyperflash_config_timing &&
+             hyperflash_pkg::flash_config_latency(observed_hyperflash_active_cr))
+            latency=hyperflash_pkg::flash_config_latency(observed_hyperflash_active_cr);
           if(hyperram_profile() && ((cfg.monitor_hyperram128 || cr0[3]) && frame.extra_latency!==1 ||
              $isunknown(frame.extra_latency))) frame.malformed=1;
           skip=2*(latency*(frame.extra_latency===1?2:1)-3);

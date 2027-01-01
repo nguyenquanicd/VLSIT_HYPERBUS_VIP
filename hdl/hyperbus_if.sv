@@ -137,13 +137,15 @@ package hyperflash_pkg;
     READ_DYB, SET_DYB, CLEAR_DYB, READ_PPB, PROGRAM_PPB, ERASE_ALL_PPB,
     READ_PPB_LOCK, LOCK_PPB, READ_SECTOR_PROTECTION
   } protection_request_t;
-  typedef enum bit [1:0] {ECC_ARRAY, ECC_STATUS, ECC_VCR_READ, ECC_VCR_LOAD} ecc_space_t;
+  typedef enum bit [2:0] {ECC_ARRAY, ECC_STATUS, ECC_VCR_READ, ECC_VCR_LOAD,
+                          FLASH_NVCR_READ, FLASH_NVCR_LOAD} ecc_space_t;
   typedef struct packed {
     ecc_space_t space;
     bit register_read;
   } ecc_state_t;
   typedef enum {ECC_OTHER, ECC_HANDLED, ECC_INVALID, ECC_EXIT, ECC_CLEAR_COUNTER,
-                ECC_LOAD_VCR} ecc_action_t;
+                ECC_LOAD_VCR, FLASH_LOAD_NVCR, FLASH_ERASE_NVCR} ecc_action_t;
+  typedef enum {READ_VCR, LOAD_VCR, READ_NVCR, PROGRAM_NVCR, ERASE_NVCR} config_request_t;
   typedef struct packed {
     bit [127:0] data_mask;
     bit [7:0] syndrome_mask;
@@ -156,7 +158,26 @@ package hyperflash_pkg;
   localparam bit [15:0] SR_READY=16'h0080,SR_PROGRAM_FAIL=16'h0010,SR_BUFFER_ABORT=16'h0008;
   localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
   localparam bit [15:0] SR_PROTECTION_FAIL=16'h0002;
-  localparam logic [15:0] ECC_VCR_RESET=16'h8ebb, ECC_VCR_STALL_DISABLE=16'h0004;
+  localparam logic [15:0] ECC_VCR_RESET=16'h8ebb, FLASH_CR_RESERVED=16'h8008;
+
+  function automatic int unsigned flash_config_latency(input logic [15:0] value);
+    if($isunknown(value[7:4]) || value[7:4]>11) return 0;
+    return 5+int'(value[7:4]);
+  endfunction
+
+  function automatic int unsigned flash_config_wrap(input logic [15:0] value);
+    case(value[1:0])
+      2'b01: return 32;
+      2'b10: return 8;
+      2'b11: return 16;
+      default: return 0;
+    endcase
+  endfunction
+
+  function automatic bit valid_flash_config(input logic [15:0] value);
+    return !$isunknown(value) && (value & FLASH_CR_RESERVED)==FLASH_CR_RESERVED &&
+           flash_config_latency(value)!=0 && flash_config_wrap(value)!=0;
+  endfunction
   localparam bit [15:0] ICR_OUTPUT_MASK=16'h8000, IRQ_READY=16'h0010,
                         IRQ_ECC_DOUBLE=16'h0002, IRQ_ECC_SINGLE=16'h0001,
                         ISR_POR=16'h0004;
@@ -194,6 +215,9 @@ package hyperflash_pkg;
         8'h75: ecc.space=ECC_STATUS;
         8'hc7: ecc.space=ECC_VCR_READ;
         8'h38: ecc.space=ECC_VCR_LOAD;
+        8'hc6: ecc.space=FLASH_NVCR_READ;
+        8'h39: ecc.space=FLASH_NVCR_LOAD;
+        8'hc8: begin id.unlock_step=0; return FLASH_ERASE_NVCR; end
         default: return ECC_OTHER;
       endcase
       id.unlock_step=0;
@@ -203,6 +227,10 @@ package hyperflash_pkg;
     if(ecc.space==ECC_VCR_LOAD) begin
       ecc='0;
       return ECC_LOAD_VCR;
+    end
+    if(ecc.space==FLASH_NVCR_LOAD) begin
+      ecc='0;
+      return FLASH_LOAD_NVCR;
     end
     command=words[0][7:0];
     if(command===8'hf0) begin

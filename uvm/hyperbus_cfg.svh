@@ -17,6 +17,8 @@ class hyperbus_cfg extends uvm_object;
   endfunction
   bit monitor_hybrid,monitor_hyperram64,monitor_hyperram128;
   int unsigned monitor_hyperflash_sector_words;
+  bit monitor_hyperflash_use_config_timing;
+  logic [15:0] monitor_hyperflash_boot_nvcr=hyperflash_pkg::ECC_VCR_RESET;
   time monitor_max_cs=0;
   bit monitor_use_rwds;
   int unsigned monitor_read_stall_budget_ck=0;
@@ -29,7 +31,8 @@ class hyperbus_cfg extends uvm_object;
        || monitor_active_clock_stop_ns<0.0 || monitor_latency<3 || !(monitor_wrap_words inside {8,16,32,64})
        || (monitor_hyperflash_sector_words && (monitor_hyperram64 || monitor_hyperram128 ||
            monitor_hyperflash_sector_words<2048 ||
-           (monitor_hyperflash_sector_words & (monitor_hyperflash_sector_words-1)))))
+           (monitor_hyperflash_sector_words & (monitor_hyperflash_sector_words-1)) ||
+           $isunknown(monitor_hyperflash_boot_nvcr))))
       `uvm_fatal("HYPERBUS_VIP_CFG","Invalid interface, mode, watchdog or decoder format")
   endfunction
   function new(string name="hyperbus_cfg"); super.new(name); endfunction
