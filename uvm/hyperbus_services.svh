@@ -45,23 +45,64 @@ typedef hyperbus_service_seq #(hyperbus_hyperflash_id_cfi_cmd) hyperbus_hyperfla
 class hyperbus_hyperflash_program_cmd extends hyperbus_service_item;
   logic [31:0] p_address=0,p_payload[$];
   logic [15:0] p_flash_status;
-  bit p_buffered;
+  bit p_buffered,p_wait_for_completion=1;
   int unsigned p_sector_words=131072,p_read_latency=16,p_polls=1024;
   `uvm_object_utils_begin(hyperbus_hyperflash_program_cmd)
     `uvm_field_int(p_address,UVM_DEFAULT)
     `uvm_field_queue_int(p_payload,UVM_DEFAULT)
     `uvm_field_int(p_flash_status,UVM_DEFAULT)
     `uvm_field_int(p_buffered,UVM_DEFAULT)
+    `uvm_field_int(p_wait_for_completion,UVM_DEFAULT)
     `uvm_field_int(p_sector_words,UVM_DEFAULT)
     `uvm_field_int(p_read_latency,UVM_DEFAULT)
     `uvm_field_int(p_polls,UVM_DEFAULT)
   `uvm_object_utils_end
   function new(string name="hyperbus_hyperflash_program_cmd"); super.new(name); endfunction
   virtual task execute(virtual hyperbus_if bus);
-    bus.hyperflash_program(p_address,p_payload,p_buffered,p_sector_words,p_read_latency,p_polls,p_flash_status,status);
+    bus.hyperflash_program(p_address,p_payload,p_buffered,p_sector_words,p_read_latency,p_polls,p_flash_status,
+                           status,p_wait_for_completion);
   endtask
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_program_cmd) hyperbus_hyperflash_program_seq;
+
+class hyperbus_hyperflash_erase_cmd extends hyperbus_service_item;
+  logic [31:0] p_sector_address=0;
+  logic [15:0] p_flash_status;
+  bit p_chip_erase,p_wait_for_completion=1;
+  int unsigned p_read_latency=16,p_polls=1024;
+  `uvm_object_utils_begin(hyperbus_hyperflash_erase_cmd)
+    `uvm_field_int(p_sector_address,UVM_DEFAULT)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_chip_erase,UVM_DEFAULT)
+    `uvm_field_int(p_wait_for_completion,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_erase_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_erase(p_sector_address,p_chip_erase,p_read_latency,p_polls,p_flash_status,
+                         status,p_wait_for_completion);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_erase_cmd) hyperbus_hyperflash_erase_seq;
+
+class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
+  logic [15:0] p_flash_status;
+  bit p_erase_operation,p_suspend_request=1;
+  int unsigned p_read_latency=16,p_polls=1024;
+  `uvm_object_utils_begin(hyperbus_hyperflash_suspend_resume_cmd)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_erase_operation,UVM_DEFAULT)
+    `uvm_field_int(p_suspend_request,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_suspend_resume_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_suspend_resume(p_erase_operation,p_suspend_request,p_read_latency,p_polls,p_flash_status,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_suspend_resume_cmd) hyperbus_hyperflash_suspend_resume_seq;
 
 class hyperbus_train_read_cmd extends hyperbus_service_item;
   `uvm_object_utils(hyperbus_train_read_cmd)

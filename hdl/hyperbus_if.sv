@@ -106,10 +106,13 @@ endpackage
 package hyperflash_pkg;
   typedef enum bit [2:0] {PROGRAM_IDLE, WORD_LOAD, BUFFER_COUNT, BUFFER_LOAD, BUFFER_CONFIRM} program_phase_t;
   typedef enum {CMD_OTHER, CMD_INVALID, CMD_STATUS, CMD_CLEAR, CMD_RESET, CMD_WORD_DATA,
-                CMD_BUFFER_SETUP, CMD_BUFFER_DATA, CMD_BUFFER_START, CMD_BUFFER_ABORT} flash_action_t;
+                CMD_BUFFER_SETUP, CMD_BUFFER_DATA, CMD_BUFFER_START, CMD_BUFFER_ABORT,
+                CMD_SECTOR_ERASE, CMD_CHIP_ERASE, CMD_ERASE_SUSPEND, CMD_ERASE_RESUME,
+                CMD_PROGRAM_SUSPEND, CMD_PROGRAM_RESUME} flash_action_t;
   typedef struct packed {
     program_phase_t phase;
     bit aborted;
+    bit [1:0] erase_step;
     bit [31:0] sector_base,first_word;
     int unsigned expected,loaded;
   } program_state_t;
@@ -122,6 +125,38 @@ package hyperflash_pkg;
   localparam bit [31:0] UNLOCK_FIRST=32'h555, UNLOCK_SECOND=32'h2aa;
   localparam int unsigned WRITE_BUFFER_WORDS=256;
   localparam bit [15:0] SR_READY=16'h0080,SR_PROGRAM_FAIL=16'h0010,SR_BUFFER_ABORT=16'h0008;
+  localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
+  typedef enum {OP_IDLE, OP_RUNNING, OP_SUSPEND_PENDING, OP_SUSPENDED} operation_phase_t;
+  typedef struct {
+    operation_phase_t phase;
+    realtime completion_time,suspend_time,remaining_time;
+  } embedded_operation_t;
+
+  function automatic bit operation_busy(input embedded_operation_t op);
+    return op.phase inside {OP_RUNNING,OP_SUSPEND_PENDING};
+  endfunction
+
+  function automatic bit advance_operation(ref embedded_operation_t op,input realtime now);
+    if(!operation_busy(op)) return 0;
+    if(op.phase==OP_SUSPEND_PENDING && op.suspend_time<op.completion_time && now>=op.suspend_time) begin
+      op.remaining_time=op.completion_time-op.suspend_time;
+      op.phase=OP_SUSPENDED;
+    end else if(now>=op.completion_time) begin
+      op.phase=OP_IDLE;
+      return 1;
+    end
+    return 0;
+  endfunction
+
+  function automatic flash_action_t operation_control(input logic [7:0] command);
+    case(command)
+      8'hb0: return CMD_ERASE_SUSPEND;
+      8'h30: return CMD_ERASE_RESUME;
+      8'h51: return CMD_PROGRAM_SUSPEND;
+      8'h50: return CMD_PROGRAM_RESUME;
+      default: return CMD_INVALID;
+    endcase
+  endfunction
 
   function automatic bit apply_id_cfi_command(ref id_cfi_state_t state,
       input bit [31:0] address,input logic [7:0] command,input int unsigned sector_words);
@@ -152,6 +187,7 @@ package hyperflash_pkg;
   endfunction
 
   function automatic flash_action_t abort_program_sequence(ref program_state_t program_cfg);
+    program_cfg.erase_step=0;
     if(program_cfg.phase inside {BUFFER_COUNT,BUFFER_LOAD,BUFFER_CONFIRM}) begin
       program_cfg.phase=PROGRAM_IDLE;
       program_cfg.aborted=1;
@@ -211,6 +247,7 @@ package hyperflash_pkg;
     if(unlock_address && command===8'h70) return CMD_STATUS;
     if(unlock_address && command===8'h71) begin
       program_cfg.aborted=0;
+      program_cfg.erase_step=0;
       id.unlock_step=0;
       return CMD_CLEAR;
     end
@@ -221,7 +258,29 @@ package hyperflash_pkg;
       id='0;
       return CMD_RESET;
     end
+    if(program_cfg.erase_step!=0) begin
+      case(program_cfg.erase_step)
+        1: if(unlock_address && command===8'haa) begin program_cfg.erase_step=2; return CMD_OTHER; end
+        2: if(address[10:0]==UNLOCK_SECOND[10:0] && command===8'h55) begin
+          program_cfg.erase_step=3; return CMD_OTHER;
+        end
+        3: begin
+          program_cfg.erase_step=0;
+          if(unlock_address && command===8'h10) return CMD_CHIP_ERASE;
+          if(command===8'h30) return CMD_SECTOR_ERASE;
+        end
+        default: ;
+      endcase
+      program_cfg.erase_step=0;
+      return CMD_INVALID;
+    end
+    if(operation_control(command)!=CMD_INVALID) return operation_control(command);
     if(!id.active && !program_cfg.aborted && id.unlock_step==2) begin
+      if(unlock_address && command===8'h80) begin
+        id.unlock_step=0;
+        program_cfg.erase_step=1;
+        return CMD_OTHER;
+      end
       if(unlock_address && command===8'ha0) begin
         id.unlock_step=0;
         program_cfg.phase=WORD_LOAD;

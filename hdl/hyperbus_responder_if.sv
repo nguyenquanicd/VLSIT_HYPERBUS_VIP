@@ -111,8 +111,11 @@ interface hyperbus_responder_if  (
   hyperflash_pkg::id_cfi_state_t hyperflash_id;
   program_state_t hyperflash_program_cfg;
   time hyperflash_program_time=200us;
-  realtime hyperflash_program_ready_at;
-  bit hyperflash_program_busy,hyperflash_status_pending;
+  time hyperflash_sector_erase_time=2ms,hyperflash_chip_erase_time=20ms;
+  time hyperflash_program_suspend_time=50us,hyperflash_erase_suspend_time=50us;
+  embedded_operation_t hyperflash_program_op,hyperflash_erase_op;
+  bit hyperflash_status_pending,hyperflash_chip_erase;
+  bit [31:0] hyperflash_erase_base;
   logic [15:0] hyperflash_status_errors=0;
   logic [15:0] hyperflash_program_data[$];
 
@@ -127,32 +130,55 @@ interface hyperbus_responder_if  (
     hyperflash_sector_words=sector_words;
     hyperflash_id_image=id_cfi_image;
     hyperflash_id='0;
+    hyperflash_program_op.phase=OP_IDLE;
+    hyperflash_erase_op.phase=OP_IDLE;
     return 1;
   endfunction
 
-  function automatic void finish_hyperflash_program();
-    if(!hyperflash_program_busy || $realtime<hyperflash_program_ready_at) return;
-    foreach(hyperflash_program_data[i]) begin
-      bit [31:0] address;
-      logic [15:0] old_word;
-      address=hyperflash_program_cfg.first_word+32'(i);
-      old_word=mem_words.exists(address)?mem_words[address]:16'hffff;
-      store_memory_word(address,old_word & hyperflash_program_data[i]);
+  function automatic void advance_hyperflash_operations();
+    if(advance_operation(hyperflash_program_op,$realtime)) begin
+      foreach(hyperflash_program_data[i]) begin
+        bit [31:0] address;
+        logic [15:0] old_word;
+        address=hyperflash_program_cfg.first_word+32'(i);
+        old_word=mem_words.exists(address)?mem_words[address]:16'hffff;
+        store_memory_word(address,old_word & hyperflash_program_data[i]);
+      end
+      hyperflash_program_data.delete();
     end
-    hyperflash_program_data.delete();
-    hyperflash_program_busy=0;
+    if(advance_operation(hyperflash_erase_op,$realtime)) begin
+      if(hyperflash_chip_erase) mem_words.delete();
+      else begin
+        bit [31:0] affected[$];
+        foreach(mem_words[address])
+          if(address>=hyperflash_erase_base && address-hyperflash_erase_base<hyperflash_sector_words)
+            affected.push_back(address);
+        foreach(affected[i]) mem_words.delete(affected[i]);
+      end
+    end
   endfunction
 
-  always @(posedge clk) if(rst_n===1 && hyperflash) finish_hyperflash_program();
+  always @(posedge clk) if(rst_n===1 && hyperflash) advance_hyperflash_operations();
 
   function automatic void accept_hyperflash_write(input packet q);
     flash_action_t action;
-    if(q.code) action=abort_program_sequence(hyperflash_program_cfg);
-    else if(hyperflash_program_busy) begin
-      if(q.count==1 && q.address[10:0]==UNLOCK_FIRST[10:0] && q.data[0][7:0]===8'h70)
-        hyperflash_status_pending=1;
-      else q.code[5]=1;
-      return;
+    if(operation_busy(hyperflash_program_op) || operation_busy(hyperflash_erase_op) ||
+       hyperflash_program_op.phase==OP_SUSPENDED) begin
+      if(q.code || q.count!=1) return;
+      if(q.address[10:0]==UNLOCK_FIRST[10:0] && q.data[0][7:0]===8'h70) action=CMD_STATUS;
+      else if(hyperflash_program_op.phase==OP_SUSPENDED && q.data[0][7:0] inside {8'hf0,8'hff})
+        action=CMD_RESET;
+      else action=operation_control(q.data[0][7:0]);
+      if(action==CMD_INVALID) begin
+        if(hyperflash_program_op.phase==OP_SUSPENDED) begin
+          if(q.data[0][7:0] inside {8'ha0,8'h25}) hyperflash_status_errors|=SR_PROGRAM_FAIL;
+          if(q.data[0][7:0]===8'h80) hyperflash_status_errors|=SR_ERASE_FAIL;
+        end
+        q.code[5]=1;
+        return;
+      end
+    end else if(q.code) begin
+      action=abort_program_sequence(hyperflash_program_cfg);
     end else action=decode_flash_command(hyperflash_id,hyperflash_program_cfg,q.address[31:0],
                                         q.data,hyperflash_sector_words);
     case(action)
@@ -160,18 +186,57 @@ interface hyperbus_responder_if  (
       CMD_CLEAR,CMD_RESET: begin
         hyperflash_status_pending=0;
         hyperflash_status_errors=0;
-        hyperflash_program_data.delete();
+        if(hyperflash_program_op.phase==OP_IDLE) hyperflash_program_data.delete();
       end
       CMD_BUFFER_SETUP: hyperflash_program_data.delete();
       CMD_BUFFER_DATA: hyperflash_program_data.push_back(q.data[0][15:0]);
       CMD_WORD_DATA,CMD_BUFFER_START: begin
+        if(hyperflash_erase_op.phase==OP_SUSPENDED &&
+           hyperflash_program_cfg.first_word/hyperflash_sector_words==
+           hyperflash_erase_base/hyperflash_sector_words) begin
+          hyperflash_status_errors|=SR_PROGRAM_FAIL;
+          hyperflash_program_data.delete();
+          q.code[5]=1;
+          return;
+        end
         if(action==CMD_WORD_DATA) begin
           hyperflash_program_data.delete();
           foreach(q.data[i]) hyperflash_program_data.push_back(q.data[i][15:0]);
         end
-        hyperflash_program_ready_at=$realtime+hyperflash_program_time;
-        hyperflash_program_busy=1;
-        finish_hyperflash_program();
+        hyperflash_program_op.phase=OP_RUNNING;
+        hyperflash_program_op.completion_time=$realtime+hyperflash_program_time;
+        advance_hyperflash_operations();
+      end
+      CMD_SECTOR_ERASE,CMD_CHIP_ERASE: begin
+        if(hyperflash_erase_op.phase!=OP_IDLE || hyperflash_program_op.phase!=OP_IDLE) begin
+          hyperflash_status_errors|=SR_ERASE_FAIL;
+          q.code[5]=1;
+          return;
+        end
+        hyperflash_chip_erase=(action==CMD_CHIP_ERASE);
+        hyperflash_erase_base=q.address[31:0]-q.address[31:0]%hyperflash_sector_words;
+        hyperflash_erase_op.phase=OP_RUNNING;
+        hyperflash_erase_op.completion_time=$realtime+
+            (hyperflash_chip_erase?hyperflash_chip_erase_time:hyperflash_sector_erase_time);
+        advance_hyperflash_operations();
+      end
+      CMD_PROGRAM_SUSPEND: if(hyperflash_program_op.phase==OP_RUNNING) begin
+        hyperflash_program_op.phase=OP_SUSPEND_PENDING;
+        hyperflash_program_op.suspend_time=$realtime+hyperflash_program_suspend_time;
+        advance_hyperflash_operations();
+      end
+      CMD_ERASE_SUSPEND: if(hyperflash_erase_op.phase==OP_RUNNING && !hyperflash_chip_erase) begin
+        hyperflash_erase_op.phase=OP_SUSPEND_PENDING;
+        hyperflash_erase_op.suspend_time=$realtime+hyperflash_erase_suspend_time;
+        advance_hyperflash_operations();
+      end
+      CMD_PROGRAM_RESUME: if(hyperflash_program_op.phase==OP_SUSPENDED) begin
+        hyperflash_program_op.phase=OP_RUNNING;
+        hyperflash_program_op.completion_time=$realtime+hyperflash_program_op.remaining_time;
+      end
+      CMD_ERASE_RESUME: if(hyperflash_erase_op.phase==OP_SUSPENDED && hyperflash_program_op.phase==OP_IDLE) begin
+        hyperflash_erase_op.phase=OP_RUNNING;
+        hyperflash_erase_op.completion_time=$realtime+hyperflash_erase_op.remaining_time;
       end
       CMD_BUFFER_ABORT,CMD_INVALID: begin
         if(action==CMD_BUFFER_ABORT) begin
@@ -378,6 +443,7 @@ interface hyperbus_responder_if  (
     end
     if(reg_space) return reg_words.exists(addr)?reg_words[addr]:fill_value;
     if(mem_words.exists(addr)) return mem_words[addr];
+    if(hyperflash) return 16'hffff;
     if(array_invalid ||
        (addr<DIE_WORDS && pasr_fill_expired[addr/PASR_PART_WORDS])) return 'x;
     return fill_value;
@@ -526,15 +592,19 @@ interface hyperbus_responder_if  (
             q.data.push_back(v); q.mask.push_back(m);
           end
         end else begin
-          bit status_read,program_busy_at_read;
+          bit status_read,embedded_busy,program_suspended,erase_suspended;
           logic [15:0] status_word;
-          status_read=0; program_busy_at_read=0;
+          status_read=0; embedded_busy=0; program_suspended=0; erase_suspended=0;
           if(hyperflash) begin
-            finish_hyperflash_program();
+            advance_hyperflash_operations();
             status_read=hyperflash_status_pending;
             hyperflash_status_pending=0;
-            program_busy_at_read=hyperflash_program_busy;
-            status_word=program_busy_at_read?16'h0000:(SR_READY | hyperflash_status_errors);
+            embedded_busy=operation_busy(hyperflash_program_op) || operation_busy(hyperflash_erase_op);
+            program_suspended=(hyperflash_program_op.phase==OP_SUSPENDED);
+            erase_suspended=(hyperflash_erase_op.phase==OP_SUSPENDED);
+            status_word=embedded_busy?16'h0000:(SR_READY | hyperflash_status_errors |
+                        (program_suspended?SR_PROGRAM_SUSPEND:16'h0000) |
+                        (erase_suspended?SR_ERASE_SUSPEND:16'h0000));
           end
           dq_oe=1; rwds_oe=1;
           while(mapped || q.data.size()<r.data.size()) begin
@@ -566,7 +636,11 @@ interface hyperbus_responder_if  (
               end
             end
             if(status_read) word_value=q.data.size() ? 'x : status_word;
-            else if(program_busy_at_read || (hyperflash && hyperflash_program_cfg.aborted)) word_value='x;
+            else if(embedded_busy || (hyperflash && hyperflash_program_cfg.aborted)) word_value='x;
+            else if(!hyperflash_id.active && ((program_suspended &&
+                    addr[31:8]==hyperflash_program_cfg.first_word[31:8]) || (erase_suspended &&
+                    addr>=hyperflash_erase_base && addr-hyperflash_erase_base<hyperflash_sector_words)))
+              word_value='x;
             else if(mapped) word_value=mapped_value(ca[46],addr);
             else word_value=r.data[q.data.size()][15:0];
             for(int j=1;j>=0;j--) begin
@@ -602,7 +676,7 @@ interface hyperbus_responder_if  (
     if(!ca_done || half_word || (!q.count && !q.code[11]) || (q.meta[1] && q.write && q.count!=1))
       q.code[1]=1;
     if(hyperflash && q.write) begin
-      finish_hyperflash_program();
+      advance_hyperflash_operations();
       accept_hyperflash_write(q);
     end
     // A malformed multiword write must never partially reconfigure the link.
@@ -644,7 +718,9 @@ interface hyperbus_responder_if  (
     if(capacity_words>64'h100000000 || ((commit_on_cs || memory_windows.size()) && !mapped))
       $fatal(1,"Invalid HyperBus storage policy");
     if(hyperflash && (hyperram64 || hyperram128 || !mapped || !hyperflash_sector_words ||
-                     commit_on_cs || memory_windows.size() || $isunknown(hyperflash_program_time)))
+                     commit_on_cs || memory_windows.size() || $isunknown({hyperflash_program_time,
+                       hyperflash_sector_erase_time,hyperflash_chip_erase_time,hyperflash_program_suspend_time,
+                       hyperflash_erase_suspend_time})))
       $fatal(1,"Invalid HyperFlash ID-CFI profile");
     running=1;
     idle();
@@ -660,12 +736,13 @@ interface hyperbus_responder_if  (
       disable fork;
       idle();
       if(hyperflash) begin
-        finish_hyperflash_program();
+        advance_hyperflash_operations();
         hyperflash_id='0;
         hyperflash_program_cfg='0;
         hyperflash_status_errors=0;
         hyperflash_program_data.delete();
-        hyperflash_program_busy=0;
+        hyperflash_program_op.phase=OP_IDLE;
+        hyperflash_erase_op.phase=OP_IDLE;
         hyperflash_status_pending=0;
       end
       if(hyperram64) begin
