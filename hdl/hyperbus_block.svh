@@ -181,18 +181,79 @@ task automatic hyperflash_command(input logic [31:0] word_address,input logic [1
   hyperflash_write_words(word_address,'{32'(command)},status);
 endtask
 
-task automatic hyperflash_read_status(input int unsigned read_latency,
-    output logic [15:0] flash_status,output int unsigned status);
+task automatic hyperflash_read_word(input logic [31:0] address,input int unsigned read_latency,
+    output logic [15:0] value,output int unsigned status);
   bit [47:0] ca;
   logic [31:0] words[$],mask[$],responses[$];
+  value='x;
+  ca=make_ca(1,0,1,address);
+  words='{0};
+  transfer_block(32'(ca[47:32]),ca[31:0],read_latency,1,words,mask,responses,status);
+  if(rst_n!==1) status=1;
+  if(!status) value=words[0][15:0];
+endtask
+
+task automatic hyperflash_read_status(input int unsigned read_latency,
+    output logic [15:0] flash_status,output int unsigned status);
   flash_status='x; status=1;
   if($isunknown(read_latency) || read_latency<3) return;
   hyperflash_command(hyperflash_pkg::UNLOCK_FIRST,16'h0070,status); if(status) return;
-  ca=make_ca(1,0,1,0);
-  words='{0};
-  transfer_block(32'(ca[47:32]),ca[31:0],read_latency,1,words,mask,responses,status);
-  if(!status) flash_status=words[0][15:0];
-  if(rst_n!==1) status=1;
+  hyperflash_read_word(0,read_latency,flash_status,status);
+endtask
+
+task automatic hyperflash_read_ecc(input logic [31:0] address,input int unsigned read_latency,polls,
+    input bit read_counter,clear_counter,output logic [15:0] ecc_status,error_count,
+    output logic [31:0] trap_address,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] ready_status,trap_low,trap_high;
+  int unsigned exit_status;
+  status=1; ecc_status='x; error_count='x; trap_address='x;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({address,read_latency,polls}) ||
+     read_latency<3 || !polls) return;
+  hyperflash_wait_ready(read_latency,polls,ready_status,status); if(status) return;
+  if(ready_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND)) begin status=6; return; end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,16'h0075,status); if(status) return;
+  hyperflash_read_word(address,read_latency,ecc_status,status);
+  if(!status && $isunknown(ecc_status & 16'h0011)) status=4;
+  if(!status) hyperflash_command(0,16'h0060,status);
+  if(!status) hyperflash_read_word(1,read_latency,trap_low,status);
+  if(!status) hyperflash_command(0,16'h0060,status);
+  if(!status) hyperflash_read_word(2,read_latency,trap_high,status);
+  if(!status) begin
+    trap_address={trap_high,trap_low};
+    if($isunknown(trap_address)) status=4;
+  end
+  if(!status && read_counter) begin
+    hyperflash_command(0,16'h0060,status);
+    if(!status) hyperflash_read_word(3,read_latency,error_count,status);
+    if(!status && $isunknown(error_count)) status=4;
+  end
+  if(!status && clear_counter) hyperflash_command(0,16'h0050,status);
+  hyperflash_command(0,16'h00f0,exit_status);
+  if(!status) status=exit_status;
+endtask
+
+task automatic hyperflash_set_ecc_rwds_stall(input bit enable,input int unsigned read_latency,polls,
+    output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] current_vcr,ready_status;
+  status=1;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({read_latency,polls}) || read_latency<3 || !polls)
+    return;
+  hyperflash_wait_ready(read_latency,polls,ready_status,status); if(status) return;
+  if(ready_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND)) begin status=6; return; end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,16'h00c7,status); if(status) return;
+  hyperflash_read_word(0,read_latency,current_vcr,status); if(status) return;
+  if($isunknown(current_vcr)) begin status=4; return; end
+  current_vcr[2]=!enable;
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,16'h0038,status); if(status) return;
+  hyperflash_command(0,current_vcr,status);
 endtask
 
 task automatic hyperflash_wait_ready(input int unsigned read_latency,polls,

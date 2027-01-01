@@ -126,6 +126,34 @@ class hyperbus_hyperflash_blank_check_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_blank_check_cmd) hyperbus_hyperflash_blank_check_seq;
 
+class hyperbus_hyperflash_ecc_cmd extends hyperbus_service_item;
+  logic [31:0] p_address=0,p_trap_address;
+  logic [15:0] p_ecc_status,p_error_count;
+  bit p_read_counter,p_clear_counter,p_configure_stall,p_enable_stall=1;
+  int unsigned p_read_latency=16,p_polls=1024;
+  `uvm_object_utils_begin(hyperbus_hyperflash_ecc_cmd)
+    `uvm_field_int(p_address,UVM_DEFAULT)
+    `uvm_field_int(p_trap_address,UVM_DEFAULT)
+    `uvm_field_int(p_ecc_status,UVM_DEFAULT)
+    `uvm_field_int(p_error_count,UVM_DEFAULT)
+    `uvm_field_int(p_read_counter,UVM_DEFAULT)
+    `uvm_field_int(p_clear_counter,UVM_DEFAULT)
+    `uvm_field_int(p_configure_stall,UVM_DEFAULT)
+    `uvm_field_int(p_enable_stall,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_ecc_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    if(p_configure_stall) begin
+      p_ecc_status='x; p_error_count='x; p_trap_address='x;
+      bus.hyperflash_set_ecc_rwds_stall(p_enable_stall,p_read_latency,p_polls,status);
+    end else bus.hyperflash_read_ecc(p_address,p_read_latency,p_polls,p_read_counter,p_clear_counter,
+                                   p_ecc_status,p_error_count,p_trap_address,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_ecc_cmd) hyperbus_hyperflash_ecc_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;

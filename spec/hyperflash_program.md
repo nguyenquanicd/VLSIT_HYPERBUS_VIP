@@ -1,6 +1,6 @@
 # HyperFlash array programming and status
 
-Enable the [HyperFlash responder profile](hyperflash_id_cfi.md) and set `hyperflash_program_time` to the program duration for the bench. The model stages data until the operation completes, then clears the selected bits in the sparse array. Erased bits start at one. Programming preserves zero bits. Reset during an unfinished program discards the staged words in this digital model. Physical partial-program states and ECC behavior require a device-specific model.
+Enable the [HyperFlash responder profile](hyperflash_id_cfi.md) and set `hyperflash_program_time` to the program duration for the bench. The model stages data until the operation completes, then clears the selected bits in the sparse array. Erased bits start at one. Programming preserves zero bits. Reset during an unfinished program discards the staged words in this digital model. See [half-page ECC](hyperflash_ecc.md) for incremental programming rules. Physical partial-program states require a device-specific model.
 
 ## Program a word or a line segment
 

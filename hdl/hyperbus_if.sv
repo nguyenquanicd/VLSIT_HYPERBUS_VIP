@@ -137,12 +137,60 @@ package hyperflash_pkg;
     READ_DYB, SET_DYB, CLEAR_DYB, READ_PPB, PROGRAM_PPB, ERASE_ALL_PPB,
     READ_PPB_LOCK, LOCK_PPB, READ_SECTOR_PROTECTION
   } protection_request_t;
+  typedef enum bit [1:0] {ECC_ARRAY, ECC_STATUS, ECC_VCR_READ, ECC_VCR_LOAD} ecc_space_t;
+  typedef struct packed {
+    ecc_space_t space;
+    bit register_read;
+  } ecc_state_t;
+  typedef enum {ECC_OTHER, ECC_HANDLED, ECC_INVALID, ECC_EXIT, ECC_CLEAR_COUNTER,
+                ECC_LOAD_VCR} ecc_action_t;
+  typedef struct packed {
+    bit [127:0] data_mask;
+    bit [7:0] syndrome_mask;
+  } ecc_fault_t;
 
   localparam bit [31:0] UNLOCK_FIRST=32'h555, UNLOCK_SECOND=32'h2aa;
   localparam int unsigned WRITE_BUFFER_WORDS=256;
   localparam bit [15:0] SR_READY=16'h0080,SR_PROGRAM_FAIL=16'h0010,SR_BUFFER_ABORT=16'h0008;
   localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
   localparam bit [15:0] SR_PROTECTION_FAIL=16'h0002;
+  localparam logic [15:0] ECC_VCR_RESET=16'h8ebb, ECC_VCR_STALL_DISABLE=16'h0004;
+
+  function automatic ecc_action_t decode_ecc_command(ref ecc_state_t ecc,ref id_cfi_state_t id,
+      input program_state_t program_cfg,input bit [31:0] address,const ref logic [31:0] words[$]);
+    logic [7:0] command;
+    bit exiting_ecc;
+    if(ecc.space==ECC_ARRAY) begin
+      if(id.active || id.unlock_step!=2 || program_cfg.phase!=PROGRAM_IDLE ||
+         program_cfg.aborted || program_cfg.erase_step || words.size()!=1 ||
+         address[10:0]!=UNLOCK_FIRST[10:0]) return ECC_OTHER;
+      case(words[0][7:0])
+        8'h75: ecc.space=ECC_STATUS;
+        8'hc7: ecc.space=ECC_VCR_READ;
+        8'h38: ecc.space=ECC_VCR_LOAD;
+        default: return ECC_OTHER;
+      endcase
+      id.unlock_step=0;
+      return ECC_HANDLED;
+    end
+    if(words.size()!=1) return ECC_INVALID;
+    if(ecc.space==ECC_VCR_LOAD) begin
+      ecc='0;
+      return ECC_LOAD_VCR;
+    end
+    command=words[0][7:0];
+    if(command===8'hf0) begin
+      exiting_ecc=ecc.space==ECC_STATUS;
+      ecc='0;
+      return exiting_ecc?ECC_EXIT:ECC_HANDLED;
+    end
+    if(ecc.space!=ECC_STATUS) return ECC_INVALID;
+    case(command)
+      8'h60: begin ecc.register_read=1; return ECC_HANDLED; end
+      8'h50: begin ecc.register_read=0; return ECC_CLEAR_COUNTER; end
+      default: return ECC_INVALID;
+    endcase
+  endfunction
 
   function automatic protection_action_t decode_protection_command(
       ref protection_state_t protection,ref id_cfi_state_t id,input program_state_t program_cfg,

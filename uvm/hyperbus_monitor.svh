@@ -17,6 +17,8 @@ class hyperbus_transfer extends uvm_sequence_item;
   bit timed_read;
   bit hyperflash_id_cfi,hyperflash_status_read;
   bit hyperflash_blank_check;
+  hyperflash_pkg::ecc_space_t hyperflash_ecc_space;
+  bit hyperflash_ecc_register_read;
   hyperflash_pkg::protection_space_t hyperflash_protection_space;
   bit hyperflash_combined_protection_read;
   bit [31:0] hyperflash_sector_base;
@@ -40,6 +42,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     hyperflash_id_cfi=source.hyperflash_id_cfi; hyperflash_sector_base=source.hyperflash_sector_base;
     hyperflash_status_read=source.hyperflash_status_read;
     hyperflash_blank_check=source.hyperflash_blank_check;
+    hyperflash_ecc_space=source.hyperflash_ecc_space;
+    hyperflash_ecc_register_read=source.hyperflash_ecc_register_read;
     hyperflash_protection_space=source.hyperflash_protection_space;
     hyperflash_combined_protection_read=source.hyperflash_combined_protection_read;
     strobe_count=source.strobe_count;
@@ -71,6 +75,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     if(hyperflash_id_cfi!=other.hyperflash_id_cfi || hyperflash_sector_base!=other.hyperflash_sector_base ||
        hyperflash_status_read!=other.hyperflash_status_read ||
        hyperflash_blank_check!=other.hyperflash_blank_check ||
+       hyperflash_ecc_space!=other.hyperflash_ecc_space ||
+       hyperflash_ecc_register_read!=other.hyperflash_ecc_register_read ||
        hyperflash_protection_space!=other.hyperflash_protection_space ||
        hyperflash_combined_protection_read!=other.hyperflash_combined_protection_read) return 0;
     if(masks!==other.masks || effective!==other.effective ||
@@ -116,6 +122,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("hyperflash_sector_base",hyperflash_sector_base,32,UVM_HEX);
     recorder.record_field("hyperflash_status_read",hyperflash_status_read,1,UVM_BIN);
     recorder.record_field("hyperflash_blank_check",hyperflash_blank_check,1,UVM_BIN);
+    recorder.record_field("hyperflash_ecc_space",hyperflash_ecc_space,2,UVM_DEC);
+    recorder.record_field("hyperflash_ecc_register_read",hyperflash_ecc_register_read,1,UVM_BIN);
     recorder.record_field("hyperflash_protection_space",hyperflash_protection_space,2,UVM_DEC);
     recorder.record_field("hyperflash_combined_protection_read",hyperflash_combined_protection_read,1,UVM_BIN);
     recorder.record_field("ck_edges",ck_edges,32,UVM_DEC);
@@ -237,6 +245,7 @@ class hyperbus_monitor extends uvm_monitor;
   hyperflash_pkg::id_cfi_state_t observed_hyperflash_id;
   hyperflash_pkg::program_state_t observed_hyperflash_program;
   hyperflash_pkg::protection_state_t observed_hyperflash_protection;
+  hyperflash_pkg::ecc_state_t observed_hyperflash_ecc;
   bit observed_hyperflash_status_pending;
   bit data_ck_low;
   realtime data_ck_fall_ns;
@@ -334,6 +343,7 @@ class hyperbus_monitor extends uvm_monitor;
     observed_hyperflash_id='0;
     observed_hyperflash_program='0;
     observed_hyperflash_protection='0;
+    observed_hyperflash_ecc='0;
     observed_hyperflash_status_pending=0;
   endfunction
 
@@ -440,26 +450,42 @@ class hyperbus_monitor extends uvm_monitor;
         end
         if(hyperram_profile()) observe_register();
         if(cfg.monitor_hyperflash_sector_words) begin
+          frame.hyperflash_ecc_space=observed_hyperflash_ecc.space;
           if(frame.write_en) begin
             hyperflash_pkg::flash_action_t action;
             hyperflash_pkg::protection_action_t protection_action;
+            hyperflash_pkg::ecc_action_t ecc_action;
             action=hyperflash_pkg::CMD_OTHER;
             if(frame.malformed) begin
               action=hyperflash_pkg::abort_program_sequence(observed_hyperflash_program);
               observed_hyperflash_protection.step=hyperflash_pkg::PROTECTION_IDLE;
               observed_hyperflash_protection.combined_read=0;
+              observed_hyperflash_ecc.register_read=0;
+              if(observed_hyperflash_ecc.space inside {hyperflash_pkg::ECC_VCR_LOAD,hyperflash_pkg::ECC_VCR_READ})
+                observed_hyperflash_ecc='0;
             end else begin
-              protection_action=hyperflash_pkg::decode_protection_command(observed_hyperflash_protection,
-                  observed_hyperflash_id,observed_hyperflash_program,frame.address,frame.words);
-              case(protection_action)
-                hyperflash_pkg::PROTECTION_OTHER:
-                  action=hyperflash_pkg::decode_flash_command(observed_hyperflash_id,observed_hyperflash_program,
-                      frame.address,frame.words,cfg.monitor_hyperflash_sector_words);
-                hyperflash_pkg::PROTECTION_READ_SR: action=hyperflash_pkg::CMD_STATUS;
-                hyperflash_pkg::PROTECTION_CLEAR_SR: action=hyperflash_pkg::CMD_CLEAR;
-                hyperflash_pkg::PROTECTION_INVALID: action=hyperflash_pkg::CMD_INVALID;
-                default: observed_hyperflash_status_pending=0;
-              endcase
+              ecc_action=hyperflash_pkg::ECC_OTHER;
+              if(observed_hyperflash_protection.space==hyperflash_pkg::PROTECTION_ARRAY)
+                ecc_action=hyperflash_pkg::decode_ecc_command(observed_hyperflash_ecc,
+                    observed_hyperflash_id,observed_hyperflash_program,frame.address,frame.words);
+              if(ecc_action==hyperflash_pkg::ECC_INVALID) action=hyperflash_pkg::CMD_INVALID;
+              else if(ecc_action!=hyperflash_pkg::ECC_OTHER) begin
+                observed_hyperflash_status_pending=0;
+                if(observed_hyperflash_ecc.space!=hyperflash_pkg::ECC_ARRAY)
+                  frame.hyperflash_ecc_space=observed_hyperflash_ecc.space;
+              end else begin
+                protection_action=hyperflash_pkg::decode_protection_command(observed_hyperflash_protection,
+                    observed_hyperflash_id,observed_hyperflash_program,frame.address,frame.words);
+                case(protection_action)
+                  hyperflash_pkg::PROTECTION_OTHER:
+                    action=hyperflash_pkg::decode_flash_command(observed_hyperflash_id,observed_hyperflash_program,
+                        frame.address,frame.words,cfg.monitor_hyperflash_sector_words);
+                  hyperflash_pkg::PROTECTION_READ_SR: action=hyperflash_pkg::CMD_STATUS;
+                  hyperflash_pkg::PROTECTION_CLEAR_SR: action=hyperflash_pkg::CMD_CLEAR;
+                  hyperflash_pkg::PROTECTION_INVALID: action=hyperflash_pkg::CMD_INVALID;
+                  default: observed_hyperflash_status_pending=0;
+                endcase
+              end
             end
             case(action)
               hyperflash_pkg::CMD_STATUS: observed_hyperflash_status_pending=1;
@@ -481,6 +507,9 @@ class hyperbus_monitor extends uvm_monitor;
           end else if(!frame.register_space && frame.words.size()) begin
             frame.hyperflash_combined_protection_read=observed_hyperflash_protection.combined_read;
             observed_hyperflash_protection.combined_read=0;
+            frame.hyperflash_ecc_register_read=observed_hyperflash_ecc.register_read;
+            observed_hyperflash_ecc.register_read=0;
+            if(observed_hyperflash_ecc.space==hyperflash_pkg::ECC_VCR_READ) observed_hyperflash_ecc='0;
           end
           frame.hyperflash_protection_space=observed_hyperflash_protection.space;
           frame.hyperflash_id_cfi=observed_hyperflash_id.active;
