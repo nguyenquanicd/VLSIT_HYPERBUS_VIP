@@ -9,6 +9,7 @@ package hyperbus_responder_pkg;
     bit rwds_initial_extra,rwds_schedule_used;
     longint unsigned rejected_address;
     int unsigned committed_words;
+    longint unsigned read_pause_ck;
     bit [63:0] address;
     bit [31:0] id,meta,code;
     bit write;
@@ -59,6 +60,7 @@ interface hyperbus_responder_if  (
   endtask
 
   int unsigned latency=6,refresh_interval=0,accesses=0;
+  int unsigned row_read_pause_ck; // HyperRAM64 whole CK cycles at a row crossing.
   bit fixed_latency;
   bit rwds_schedule[$];
 
@@ -275,6 +277,13 @@ interface hyperbus_responder_if  (
               q.rejected_address=effective; q.code[err]=1; wait(1'b0);
             end
             addr=effective[31:0];
+            if(hyperram64 && !ca[46] && row_read_pause_ck && q.side.size() &&
+               addr[31:9]!=q.side[$][31:9]) begin
+              // The prior word ended with RWDS low. Keep it low through the gap.
+              repeat(row_read_pause_ck) begin
+                @(ck); @(ck); q.read_pause_ck++;
+              end
+            end
             if(mapped) word_value=mapped_value(ca[46],addr);
             else word_value=r.data[q.data.size()][15:0];
             for(int j=1;j>=0;j--) begin

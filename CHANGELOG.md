@@ -121,3 +121,7 @@ See [Continue independent HyperBus spans after selected RWDS failures](spec/span
 ## Memory windows and burst splitting
 
 See [HyperBus memory windows and burst splitting](spec/memory_windows.md). Runtime qualification remains NOT_RUN.
+
+## HyperRAM row-boundary read pauses
+
+See [RWDS read pauses at HyperRAM row boundaries](spec/read_pauses.md). Runtime qualification remains NOT_RUN.

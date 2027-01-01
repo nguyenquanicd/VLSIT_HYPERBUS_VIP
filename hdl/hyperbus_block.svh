@@ -4,6 +4,11 @@
 realtime sample_delay_ns=0.0;
 realtime lane_delay_ns[8];
 bit use_lane_delays;
+int unsigned read_stall_budget_ck;
+
+function automatic longint unsigned worst_initial_and_stall_ck(input bit rd,input int unsigned latency);
+  return 2*64'(latency)+(rd?read_stall_budget_ck:0);
+endfunction
 task automatic transfer_block(
   input int unsigned ca_hi, ca_lo, latency, variable_latency,
   inout logic [31:0] words[$],
@@ -43,7 +48,9 @@ task automatic transfer_segment(
   logic latency_sample;
   int cycles;
   int received;
+  int unsigned stall_ck;
   cmd={ca_hi[15:0],ca_lo};
+  stall_ck=(cmd[47] && !cmd[46])?read_stall_budget_ck:0;
   foreach(delays[k]) if(delays[k]<0) begin status=1; return; end
   if(ca_hi>65535 || !words.size() || latency<3 || (masks.size() && masks.size()!=words.size())) begin status=1; return; end
   cs_n=0; dq_oe=1; rwds_oe=0; tick();
@@ -58,11 +65,11 @@ task automatic transfer_segment(
   cycles=(cmd[46] && !cmd[47])?0:latency*((variable_latency && !extra)?1:2)-3;
   initial_ck=cycles+3;
   used=words.size();
-  if(adapt && max_ck) begin
-    if(max_ck<=initial_ck) begin
+  if(max_ck && (adapt || stall_ck)) begin
+    if(max_ck<=64'(initial_ck)+stall_ck) begin
       cs_n=1; dq_oe=0; rwds_oe=0; tick(); used=0; status=1; return;
     end
-    if(used>max_ck-initial_ck) used=max_ck-initial_ck;
+    if(used>max_ck-initial_ck-stall_ck) used=max_ck-initial_ck-stall_ck;
   end
   dq_oe=0;
   repeat(cycles*2) begin tick(); ck=!ck; tick(); end
@@ -73,14 +80,20 @@ task automatic transfer_segment(
       tick(); ck=!ck; tick();
     end
   end else begin
-    // CK drives exactly two data edges per word. A strobe-relative
-    // sampler runs independently, so sampling never stretches the clock.
+    // Keep CK running during RWDS pauses, bounded by the segment budget.
+    // Stop on a full CK cycle once the last falling data strobe is seen.
     received=0;
     fork begin
-      bit finished;
+      bit finished,last_strobe;
       fork
         begin
-          repeat(used) repeat(2) begin tick(); ck=!ck; tick(); end
+          repeat(64'(used)+stall_ck) begin
+            if(stall_ck && last_strobe) break;
+            tick();
+            if(stall_ck && last_strobe) break;
+            ck=!ck; tick();
+            tick(); ck=!ck; tick();
+          end
           // Keep CS active until the final sample, with bounded strobe loss.
           repeat(4) begin
             if(finished) break;
@@ -93,6 +106,7 @@ task automatic transfer_segment(
             for(int j=1;j>=0;j--) begin
               logic [7:0] octet;
               do @(rwds_in); while(rwds_in!==j[0]);
+              if(i==used-1 && j==0) last_strobe=1;
               fork
                 begin #(delays[0]); octet[0]=dq_in[0]; end
                 begin #(delays[1]); octet[1]=dq_in[1]; end
@@ -513,7 +527,7 @@ task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
   if(!bytes.size() || burst_mode>2 || latency<3 || latency>32'h1fffffff ||
      (burst_mode && !(wrap_words inside {8,16,32,64})) ||
      (enables.size() && (rd || enables.size()!=bytes.size()))) return;
-  if(max_ck && max_ck<=2*latency) return;
+  if(max_ck && max_ck<=worst_initial_and_stall_ck(rd,latency)) return;
   if(!rd) foreach(bytes[k]) begin
     if((!enables.size() || enables[k]) && $isunknown(bytes[k])) return;
   end
@@ -529,7 +543,8 @@ task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
   end
   // Validate the worst case above, then prepare the largest possible
   // segment. RWDS can shorten it before the first data edge.
-  limit=max_ck?max_ck-((adapt && variable_latency)?latency:2*latency):total;
+  limit=max_ck?max_ck-((adapt && variable_latency)?latency:2*latency)-
+         (rd?read_stall_budget_ck:0):total;
   index=0;
   while(index<total) begin
     bit [31:0] first;
@@ -683,7 +698,7 @@ task automatic cs_budget(input bit rd,input time max_cs,inout int unsigned max_c
     tick(); start_edge=$realtime; tick(); period_ns=$realtime-start_edge;
     if(period_ns<=0 || rst_n!==1) return;
     cycles=$floor((real'(max_cs)/period_ns-(rd?5.0:1.0))/4.0);
-    if(cycles<=2*hyperram64_pkg::latency_of(active_cr0)) return;
+    if(cycles<=worst_initial_and_stall_ck(rd,hyperram64_pkg::latency_of(active_cr0))) return;
     if(cycles<2147483647.0 && (!max_ck || cycles<max_ck)) max_ck=int'(cycles);
   end
   status=0;
@@ -732,7 +747,7 @@ task automatic strided_burst(input bit rd,input bit [32:0] start_byte,
   wrap=hyperram64_pkg::wrap_of(active_cr0);
   latency=hyperram64_pkg::latency_of(active_cr0);
   variable_latency=!active_cr0[3];
-  if(max_ck && max_ck<=2*latency) return;
+  if(max_ck && max_ck<=worst_initial_and_stall_ck(rd,latency)) return;
   // Check both ends of every row before any write. Wrap windows divide capacity.
   addr=start_byte;
   for(int r=0;r<rows;r++) begin
@@ -798,9 +813,13 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
   wrap=hyperram64_pkg::wrap_of(active_cr0);
   latency=hyperram64_pkg::latency_of(active_cr0);
   variable_latency=!active_cr0[3];
-  if(max_ck && max_ck<=2*latency) return;
-  foreach(span_max_ck[i])
-    if($isunknown(span_max_ck[i]) || (span_max_ck[i] && span_max_ck[i]<=2*latency)) return;
+  foreach(reads[i]) begin
+    longint unsigned minimum;
+    minimum=worst_initial_and_stall_ck(reads[i],latency);
+    if(max_ck && max_ck<=minimum) return;
+    if(span_max_ck.size() &&
+       ($isunknown(span_max_ck[i]) || (span_max_ck[i] && span_max_ck[i]<=minimum))) return;
+  end
   offset=0; has_read=0; has_write=0;
   foreach(starts[i]) begin
     int unsigned mode;
