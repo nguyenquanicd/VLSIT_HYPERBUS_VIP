@@ -258,6 +258,24 @@ task automatic hyperflash_erase(input logic [31:0] sector_address,input bit chip
   else if(!status && flash_status[5]) status=6;
 endtask
 
+task automatic hyperflash_blank_check(input logic [31:0] sector_base,
+    input int unsigned read_latency,polls,output logic blank,output logic [15:0] flash_status,
+    output int unsigned status);
+  import hyperflash_pkg::*;
+  status=1; blank='x; flash_status='x;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({sector_base,read_latency,polls}) ||
+     sector_base[10:0]!=0 || read_latency<3 || !polls) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  if($isunknown(flash_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND))) begin status=4; return; end
+  if(flash_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND)) begin status=6; return; end
+  hyperflash_command(UNLOCK_FIRST,16'h0071,status); if(status) return;
+  hyperflash_command(sector_base|UNLOCK_FIRST,16'h0033,status); if(status) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  if($isunknown(flash_status[5])) begin status=4; return; end
+  blank=!flash_status[5];
+  if(!blank) hyperflash_command(UNLOCK_FIRST,16'h0071,status);
+endtask
+
 task automatic hyperflash_suspend_resume(input bit erase_operation,suspend_request,
     input int unsigned read_latency,polls,output logic [15:0] flash_status,output int unsigned status);
   import hyperflash_pkg::*;

@@ -1,0 +1,11 @@
+# HyperFlash Sector Blank Check
+
+Use `hyperflash_blank_check` or the UVM sequence `hyperbus_hyperflash_blank_check_seq` with the HyperFlash profile. Supply the sector's first word address as `sector_base` or `p_sector_base`. The controller checks readiness and clears the previous status, then writes `33h` to word offset `555h` within the selected sector. Blank Check works on protected sectors because it reads the array without changing it. A running or suspended program or erase prevents a new check.
+
+The responder models a full-sector scan using `hyperflash_blank_check_time`, which defaults to 15 ms. If a word before the end of the sector contains a programmed bit, the modeled scan finishes at that word. Unwritten words are erased. An indeterminate stored word is treated as nonblank. During the check, a Status Register read reports SR[7] clear and other reads return unknown data. Hardware reset abandons the check and preserves array contents.
+
+After completion, SR[7] is set. SR[5] indicates whether the sector contains a non-erased word. Raw traffic must issue Status Register Clear or Software Reset after a nonblank result before accessing the array again. The controller service clears that condition automatically and preserves the polled word in `flash_status` or `p_flash_status`. On success, `blank=1` means the sector is erased and `blank=0` means it contains a non-erased word.
+
+Set the poll budget for the configured scan duration and bus clock. Status 5 indicates a readiness timeout. If a timed-out check has since finished, poll until ready and clear any latched nonblank result before accessing the array. The UVM monitor marks decoded command frames with `hyperflash_blank_check` and subsequent status-read frames with `hyperflash_status_read`. The command frame's address identifies the selected sector. Gate review and runtime verification are deferred.
+
+[Infineon HyperFlash datasheet, Blank Check](https://www.infineon.com/assets/row/public/documents/10/49/infineon-512mb-64mb256mb-32mb128mb-16mb1-8v-3-datasheet-en.pdf#page=34) · [Embedded operation error status](https://www.infineon.com/assets/row/public/documents/10/49/infineon-512mb-64mb256mb-32mb128mb-16mb1-8v-3-datasheet-en.pdf#page=53)

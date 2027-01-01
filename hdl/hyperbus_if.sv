@@ -108,7 +108,7 @@ package hyperflash_pkg;
   typedef enum {CMD_OTHER, CMD_INVALID, CMD_STATUS, CMD_CLEAR, CMD_RESET, CMD_WORD_DATA,
                 CMD_BUFFER_SETUP, CMD_BUFFER_DATA, CMD_BUFFER_START, CMD_BUFFER_ABORT,
                 CMD_SECTOR_ERASE, CMD_CHIP_ERASE, CMD_ERASE_SUSPEND, CMD_ERASE_RESUME,
-                CMD_PROGRAM_SUSPEND, CMD_PROGRAM_RESUME} flash_action_t;
+                CMD_PROGRAM_SUSPEND, CMD_PROGRAM_RESUME, CMD_BLANK_CHECK} flash_action_t;
   typedef struct packed {
     program_phase_t phase;
     bit aborted;
@@ -351,6 +351,10 @@ package hyperflash_pkg;
       return CMD_INVALID;
     end
     if(operation_control(command)!=CMD_INVALID) return operation_control(command);
+    if(!id.active && !program_cfg.aborted && unlock_address && command===8'h33) begin
+      id.unlock_step=0;
+      return CMD_BLANK_CHECK;
+    end
     if(!id.active && !program_cfg.aborted && id.unlock_step==2) begin
       if(unlock_address && command===8'h80) begin
         id.unlock_step=0;

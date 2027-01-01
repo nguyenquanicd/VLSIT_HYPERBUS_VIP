@@ -107,6 +107,25 @@ class hyperbus_hyperflash_protection_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_protection_cmd) hyperbus_hyperflash_protection_seq;
 
+class hyperbus_hyperflash_blank_check_cmd extends hyperbus_service_item;
+  logic [31:0] p_sector_base=0;
+  logic p_blank;
+  logic [15:0] p_flash_status;
+  int unsigned p_read_latency=16,p_polls=250000;
+  `uvm_object_utils_begin(hyperbus_hyperflash_blank_check_cmd)
+    `uvm_field_int(p_sector_base,UVM_DEFAULT)
+    `uvm_field_int(p_blank,UVM_DEFAULT)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_blank_check_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_blank_check(p_sector_base,p_read_latency,p_polls,p_blank,p_flash_status,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_blank_check_cmd) hyperbus_hyperflash_blank_check_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;
