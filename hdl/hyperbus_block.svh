@@ -299,6 +299,74 @@ task automatic hyperflash_read_id_cfi(input logic [31:0] sector_base,
   if(!status) status=exit_status;
   if(status) words.delete();
 endtask
+task automatic hyperflash_sector_protection(input hyperflash_pkg::protection_request_t request,
+    input logic [31:0] address,input int unsigned read_latency,polls,
+    output logic [15:0] value,flash_status,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] entry_command,setup_command,data_word,fail_mask;
+  logic [31:0] access_address,words[$],mask[$],responses[$];
+  bit [47:0] ca;
+  int unsigned exit_status;
+  bit modifying;
+  status=1; value='x; flash_status='x;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({address,read_latency,polls}) ||
+     read_latency<3 || !polls) return;
+  access_address=address;
+  fail_mask=0;
+  setup_command=16'h00a0;
+  data_word=0;
+  modifying=1;
+  case(request)
+    READ_DYB,READ_SECTOR_PROTECTION: begin entry_command=16'h00e0; modifying=0; end
+    SET_DYB: entry_command=16'h00e0;
+    CLEAR_DYB: begin entry_command=16'h00e0; data_word=1; end
+    READ_PPB: begin entry_command=16'h00c0; modifying=0; end
+    PROGRAM_PPB: begin entry_command=16'h00c0; fail_mask=SR_PROGRAM_FAIL | SR_PROTECTION_FAIL; end
+    ERASE_ALL_PPB: begin
+      entry_command=16'h00c0;
+      setup_command=16'h0080;
+      access_address=0;
+      data_word=16'h0030;
+      fail_mask=SR_ERASE_FAIL | SR_PROTECTION_FAIL;
+    end
+    READ_PPB_LOCK: begin entry_command=16'h0050; modifying=0; end
+    LOCK_PPB: entry_command=16'h0050;
+    default: return;
+  endcase
+
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  if(flash_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND)) begin status=6; return; end
+  if(fail_mask) begin
+    hyperflash_command(UNLOCK_FIRST,16'h0071,status); if(status) return;
+  end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,entry_command,status);
+  if(status) return;
+
+  if(modifying) begin
+    hyperflash_command(0,setup_command,status);
+    if(!status) hyperflash_command(access_address,data_word,status);
+    if(!status && fail_mask) begin
+      hyperflash_wait_ready(read_latency,polls,flash_status,status);
+      if(!status && $isunknown(flash_status & fail_mask)) status=4;
+      else if(!status && (flash_status & fail_mask)) status=6;
+    end
+  end else begin
+    if(request==READ_SECTOR_PROTECTION) hyperflash_command(0,16'h0060,status);
+    if(!status) begin
+      ca=make_ca(1,0,1,access_address);
+      words='{0};
+      transfer_block(32'(ca[47:32]),ca[31:0],read_latency,1,words,mask,responses,status);
+      if(!status) begin
+        value=words[0][15:0];
+        if($isunknown(value)) status=4;
+      end
+    end
+  end
+  hyperflash_command(0,16'h00f0,exit_status);
+  if(!status) status=exit_status;
+endtask
 // Select the center of the longest contiguous passing delay range.
 function automatic int center_tap(input bit passing[]);
   int longest,run,selected;

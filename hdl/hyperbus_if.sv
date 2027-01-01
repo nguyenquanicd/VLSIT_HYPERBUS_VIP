@@ -121,11 +121,87 @@ package hyperflash_pkg;
     bit [1:0] unlock_step;
     bit [31:0] sector_base;
   } id_cfi_state_t;
+  typedef enum bit [1:0] {PROTECTION_ARRAY, PROTECTION_DYB, PROTECTION_PPB,
+                          PROTECTION_PPB_LOCK} protection_space_t;
+  typedef enum bit [1:0] {PROTECTION_IDLE, PROTECTION_WRITE, PROTECTION_ERASE,
+                          PROTECTION_EXIT} protection_step_t;
+  typedef struct packed {
+    protection_space_t space;
+    protection_step_t step;
+    bit combined_read;
+  } protection_state_t;
+  typedef enum {PROTECTION_OTHER, PROTECTION_HANDLED, PROTECTION_INVALID,
+                PROTECTION_SET, PROTECTION_CLEAR, PROTECTION_ERASE_ALL,
+                PROTECTION_READ_SR, PROTECTION_CLEAR_SR} protection_action_t;
+  typedef enum {
+    READ_DYB, SET_DYB, CLEAR_DYB, READ_PPB, PROGRAM_PPB, ERASE_ALL_PPB,
+    READ_PPB_LOCK, LOCK_PPB, READ_SECTOR_PROTECTION
+  } protection_request_t;
 
   localparam bit [31:0] UNLOCK_FIRST=32'h555, UNLOCK_SECOND=32'h2aa;
   localparam int unsigned WRITE_BUFFER_WORDS=256;
   localparam bit [15:0] SR_READY=16'h0080,SR_PROGRAM_FAIL=16'h0010,SR_BUFFER_ABORT=16'h0008;
   localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
+  localparam bit [15:0] SR_PROTECTION_FAIL=16'h0002;
+
+  function automatic protection_action_t decode_protection_command(
+      ref protection_state_t protection,ref id_cfi_state_t id,input program_state_t program_cfg,
+      input bit [31:0] address,const ref logic [31:0] words[$]);
+    logic [7:0] command;
+    protection_step_t step;
+    if(protection.space==PROTECTION_ARRAY) begin
+      if(id.active || id.unlock_step!=2 || program_cfg.phase!=PROGRAM_IDLE ||
+         program_cfg.aborted || program_cfg.erase_step || words.size()!=1 ||
+         address[10:0]!=UNLOCK_FIRST[10:0]) return PROTECTION_OTHER;
+      case(words[0][7:0])
+        8'he0: protection.space=PROTECTION_DYB;
+        8'hc0: protection.space=PROTECTION_PPB;
+        8'h50: protection.space=PROTECTION_PPB_LOCK;
+        default: return PROTECTION_OTHER;
+      endcase
+      id.unlock_step=0;
+      return PROTECTION_HANDLED;
+    end
+    step=protection.step;
+    protection.step=PROTECTION_IDLE;
+    protection.combined_read=0;
+    if(words.size()!=1) return PROTECTION_INVALID;
+    command=words[0][7:0];
+    if(command===8'hf0) begin
+      protection='0;
+      return PROTECTION_HANDLED;
+    end
+    case(step)
+      PROTECTION_WRITE: begin
+        if(command===8'h00) return PROTECTION_SET;
+        if(command===8'h01 && protection.space==PROTECTION_DYB) return PROTECTION_CLEAR;
+        return PROTECTION_INVALID;
+      end
+      PROTECTION_ERASE: begin
+        if(command===8'h30 && address==0) return PROTECTION_ERASE_ALL;
+        return PROTECTION_INVALID;
+      end
+      PROTECTION_EXIT: begin
+        if(command!==8'h00) return PROTECTION_INVALID;
+        protection='0;
+        return PROTECTION_HANDLED;
+      end
+      default: ;
+    endcase
+    case(command)
+      8'ha0: protection.step=PROTECTION_WRITE;
+      8'h80: if(protection.space==PROTECTION_PPB) protection.step=PROTECTION_ERASE;
+             else return PROTECTION_INVALID;
+      8'h90: protection.step=PROTECTION_EXIT;
+      8'h60: if(protection.space inside {PROTECTION_DYB,PROTECTION_PPB}) protection.combined_read=1;
+             else return PROTECTION_INVALID;
+      8'h70: if(address[10:0]==UNLOCK_FIRST[10:0]) return PROTECTION_READ_SR;
+             else return PROTECTION_INVALID;
+      8'h71: return PROTECTION_CLEAR_SR;
+      default: return PROTECTION_INVALID;
+    endcase
+    return PROTECTION_HANDLED;
+  endfunction
   typedef enum {OP_IDLE, OP_RUNNING, OP_SUSPEND_PENDING, OP_SUSPENDED} operation_phase_t;
   typedef struct {
     operation_phase_t phase;

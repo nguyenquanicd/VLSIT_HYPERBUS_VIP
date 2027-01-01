@@ -86,6 +86,27 @@ class hyperbus_hyperflash_erase_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_erase_cmd) hyperbus_hyperflash_erase_seq;
 
+class hyperbus_hyperflash_protection_cmd extends hyperbus_service_item;
+  typedef hyperflash_pkg::protection_request_t request_t;
+  request_t p_request=hyperflash_pkg::READ_SECTOR_PROTECTION;
+  logic [31:0] p_address=0;
+  logic [15:0] p_value,p_flash_status;
+  int unsigned p_read_latency=16,p_polls=1024;
+  `uvm_object_utils_begin(hyperbus_hyperflash_protection_cmd)
+    `uvm_field_enum(request_t,p_request,UVM_DEFAULT)
+    `uvm_field_int(p_address,UVM_DEFAULT)
+    `uvm_field_int(p_value,UVM_DEFAULT)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_protection_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_sector_protection(p_request,p_address,p_read_latency,p_polls,p_value,p_flash_status,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_protection_cmd) hyperbus_hyperflash_protection_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;
