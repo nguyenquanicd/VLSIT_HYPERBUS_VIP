@@ -14,4 +14,4 @@ Call `hyperflash_read_id_cfi(sector_base, word_count, read_latency, autoselect, 
 
 Set `monitor_hyperflash_sector_words` to the same sector size to capture no-latency writes without a byte mask. The passive transfer carries `hyperflash_id_cfi` and `hyperflash_sector_base` after a decoded overlay command. Set `monitor_latency` and `monitor_capacity_words` to the target's values.
 
-Program, erase and pollable operation status are open milestones. Gate review and runtime qualification are deferred.
+See [HyperFlash program and status](hyperflash_program.md) for array programming, completion polling and write-buffer recovery. Gate review and runtime qualification are deferred.

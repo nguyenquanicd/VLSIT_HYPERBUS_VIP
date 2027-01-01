@@ -103,7 +103,16 @@ package hyperbus_memory_pkg;
   endfunction
 endpackage
 
-package hyperflash_id_pkg;
+package hyperflash_pkg;
+  typedef enum bit [2:0] {PROGRAM_IDLE, WORD_LOAD, BUFFER_COUNT, BUFFER_LOAD, BUFFER_CONFIRM} program_phase_t;
+  typedef enum {CMD_OTHER, CMD_INVALID, CMD_STATUS, CMD_CLEAR, CMD_RESET, CMD_WORD_DATA,
+                CMD_BUFFER_SETUP, CMD_BUFFER_DATA, CMD_BUFFER_START, CMD_BUFFER_ABORT} flash_action_t;
+  typedef struct packed {
+    program_phase_t phase;
+    bit aborted;
+    bit [31:0] sector_base,first_word;
+    int unsigned expected,loaded;
+  } program_state_t;
   typedef struct packed {
     bit active;
     bit [1:0] unlock_step;
@@ -111,6 +120,8 @@ package hyperflash_id_pkg;
   } id_cfi_state_t;
 
   localparam bit [31:0] UNLOCK_FIRST=32'h555, UNLOCK_SECOND=32'h2aa;
+  localparam int unsigned WRITE_BUFFER_WORDS=256;
+  localparam bit [15:0] SR_READY=16'h0080,SR_PROGRAM_FAIL=16'h0010,SR_BUFFER_ABORT=16'h0008;
 
   function automatic bit apply_id_cfi_command(ref id_cfi_state_t state,
       input bit [31:0] address,input logic [7:0] command,input int unsigned sector_words);
@@ -138,6 +149,95 @@ package hyperflash_id_pkg;
     end
     state.unlock_step=0;
     return 0;
+  endfunction
+
+  function automatic flash_action_t abort_program_sequence(ref program_state_t program_cfg);
+    if(program_cfg.phase inside {BUFFER_COUNT,BUFFER_LOAD,BUFFER_CONFIRM}) begin
+      program_cfg.phase=PROGRAM_IDLE;
+      program_cfg.aborted=1;
+      return CMD_BUFFER_ABORT;
+    end
+    program_cfg.phase=PROGRAM_IDLE;
+    return CMD_INVALID;
+  endfunction
+
+  function automatic flash_action_t decode_flash_command(ref id_cfi_state_t id,
+      ref program_state_t program_cfg,input bit [31:0] address,
+      const ref logic [31:0] words[$],input int unsigned sector_words);
+    bit unlock_address;
+    bit [31:0] sector_base;
+    logic [7:0] command;
+    if(!words.size()) return abort_program_sequence(program_cfg);
+    unlock_address=address[10:0]==UNLOCK_FIRST[10:0];
+    sector_base=address-address%sector_words;
+    command=words[0][7:0];
+    if(program_cfg.phase==WORD_LOAD) begin
+      program_cfg.phase=PROGRAM_IDLE;
+      if(words.size()>WRITE_BUFFER_WORDS-int'(address[7:0])) return CMD_INVALID;
+      foreach(words[i]) if($isunknown(words[i][15:0])) return CMD_INVALID;
+      program_cfg.first_word=address;
+      return CMD_WORD_DATA;
+    end
+    if(program_cfg.phase!=PROGRAM_IDLE) begin
+      if(words.size()!=1 || sector_base!=program_cfg.sector_base)
+        return abort_program_sequence(program_cfg);
+      case(program_cfg.phase)
+        BUFFER_COUNT: begin
+          if($isunknown(words[0][15:0]) || words[0][15:0]>=WRITE_BUFFER_WORDS)
+            return abort_program_sequence(program_cfg);
+          program_cfg.expected=int'(words[0][15:0])+1;
+          program_cfg.loaded=0;
+          program_cfg.phase=BUFFER_LOAD;
+          return CMD_OTHER;
+        end
+        BUFFER_LOAD: begin
+          if($isunknown(words[0][15:0])) return abort_program_sequence(program_cfg);
+          if(!program_cfg.loaded) program_cfg.first_word=address;
+          if(address!=program_cfg.first_word+program_cfg.loaded || address[31:8]!=program_cfg.first_word[31:8])
+            return abort_program_sequence(program_cfg);
+          program_cfg.loaded++;
+          if(program_cfg.loaded==program_cfg.expected) program_cfg.phase=BUFFER_CONFIRM;
+          return CMD_BUFFER_DATA;
+        end
+        BUFFER_CONFIRM: begin
+          if(command!==8'h29) return abort_program_sequence(program_cfg);
+          program_cfg.phase=PROGRAM_IDLE;
+          return CMD_BUFFER_START;
+        end
+        default: return CMD_INVALID;
+      endcase
+    end
+    if(words.size()!=1) return CMD_INVALID;
+    if(unlock_address && command===8'h70) return CMD_STATUS;
+    if(unlock_address && command===8'h71) begin
+      program_cfg.aborted=0;
+      id.unlock_step=0;
+      return CMD_CLEAR;
+    end
+    if(command inside {8'hf0,8'hff}) begin
+      if(program_cfg.aborted && !(command==8'hf0 && unlock_address && id.unlock_step==2))
+        return CMD_INVALID;
+      program_cfg='0;
+      id='0;
+      return CMD_RESET;
+    end
+    if(!id.active && !program_cfg.aborted && id.unlock_step==2) begin
+      if(unlock_address && command===8'ha0) begin
+        id.unlock_step=0;
+        program_cfg.phase=WORD_LOAD;
+        return CMD_OTHER;
+      end
+      if(command===8'h25) begin
+        id.unlock_step=0;
+        program_cfg.phase=BUFFER_COUNT;
+        program_cfg.sector_base=sector_base;
+        return CMD_BUFFER_SETUP;
+      end
+    end
+    if(program_cfg.aborted && !((unlock_address && command===8'haa) ||
+        (address[10:0]==UNLOCK_SECOND[10:0] && command===8'h55 && id.unlock_step==1)))
+      return CMD_INVALID;
+    return apply_id_cfi_command(id,address,command,sector_words) ? CMD_OTHER : CMD_INVALID;
   endfunction
 endpackage
 

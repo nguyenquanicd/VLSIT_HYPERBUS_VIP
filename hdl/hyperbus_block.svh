@@ -60,7 +60,7 @@ task automatic transfer_segment(
   int unsigned stall_ck,stop_after,stop_ticks;
   cmd={ca_hi[15:0],ca_lo};
   stall_ck=(cmd[47] && !cmd[46])?read_stall_budget_ck:0;
-  stop_after=cmd[46]?0:clock_stop_after_words;
+  stop_after=(cmd[46] || flash_command)?0:clock_stop_after_words;
   stop_ticks=clock_stop_ticks;
   foreach(delays[k]) if(delays[k]<0) begin status=1; return; end
   if(ca_hi>65535 || !words.size() || latency<3 || (masks.size() && masks.size()!=words.size())) begin status=1; return; end
@@ -160,24 +160,88 @@ function automatic bit [47:0] make_ca(input bit rd,reg_space,linear,input bit [3
   return {rd,reg_space,linear,word_address[31:3],13'b0,word_address[2:0]};
 endfunction
 
-task automatic hyperflash_command(input logic [31:0] word_address,input logic [15:0] command,
-    output int unsigned status);
+task automatic hyperflash_write_words(input logic [31:0] word_address,
+    input logic [31:0] payload[$],output int unsigned status);
   bit [47:0] ca;
   logic [31:0] words[$],mask[$],responses[$];
   int unsigned used,initial_ck;
   realtime delays[8]='{default:0.0};
   status=1;
-  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({word_address,command})) return;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown(word_address) ||
+     !payload.size() || payload.size()>hyperflash_pkg::WRITE_BUFFER_WORDS) return;
+  foreach(payload[i]) if($isunknown(payload[i][15:0])) return;
   ca=make_ca(0,0,1,word_address);
-  words='{32'(command)};
+  words=payload;
   transfer_segment(32'(ca[47:32]),ca[31:0],3,1,words,mask,responses,status,delays,0,0,used,initial_ck,1);
   if(rst_n!==1) status=1;
+endtask
+
+task automatic hyperflash_command(input logic [31:0] word_address,input logic [15:0] command,
+    output int unsigned status);
+  hyperflash_write_words(word_address,'{32'(command)},status);
+endtask
+
+task automatic hyperflash_read_status(input int unsigned read_latency,
+    output logic [15:0] flash_status,output int unsigned status);
+  bit [47:0] ca;
+  logic [31:0] words[$],mask[$],responses[$];
+  flash_status='x; status=1;
+  if($isunknown(read_latency) || read_latency<3) return;
+  hyperflash_command(hyperflash_pkg::UNLOCK_FIRST,16'h0070,status); if(status) return;
+  ca=make_ca(1,0,1,0);
+  words='{0};
+  transfer_block(32'(ca[47:32]),ca[31:0],read_latency,1,words,mask,responses,status);
+  if(!status) flash_status=words[0][15:0];
+  if(rst_n!==1) status=1;
+endtask
+
+task automatic hyperflash_wait_ready(input int unsigned read_latency,polls,
+    output logic [15:0] flash_status,output int unsigned status);
+  flash_status='x;
+  repeat(polls) begin
+    hyperflash_read_status(read_latency,flash_status,status); if(status) return;
+    if($isunknown(flash_status[7])) begin status=4; return; end
+    if(flash_status[7]) return;
+  end
+  status=5;
+endtask
+
+task automatic hyperflash_program(input logic [31:0] address,input logic [31:0] payload[$],
+    input bit buffered,input int unsigned sector_words,read_latency,polls,
+    output logic [15:0] flash_status,output int unsigned status);
+  import hyperflash_pkg::*;
+  bit [31:0] sector_base;
+  status=1; flash_status='x;
+  if($isunknown({address,sector_words,read_latency,polls}) || read_latency<3 || !polls ||
+     !payload.size() || payload.size()>WRITE_BUFFER_WORDS-int'(address[7:0]) ||
+     (buffered && (sector_words<2048 || (sector_words & (sector_words-1))))) return;
+  foreach(payload[i]) if($isunknown(payload[i][15:0])) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,16'h0071,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  if(buffered) begin
+    sector_base=address-address%sector_words;
+    hyperflash_command(sector_base|UNLOCK_FIRST,16'h0025,status); if(status) return;
+    hyperflash_command(sector_base,16'(payload.size()-1),status); if(status) return;
+    foreach(payload[i]) begin
+      hyperflash_command(address+32'(i),payload[i][15:0],status); if(status) return;
+    end
+    hyperflash_command(sector_base,16'h0029,status);
+  end else begin
+    hyperflash_command(UNLOCK_FIRST,16'h00a0,status); if(status) return;
+    hyperflash_write_words(address,payload,status);
+  end
+  if(status) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status);
+  if(!status && $isunknown(flash_status[4:3])) status=4;
+  else if(!status && (flash_status & (SR_PROGRAM_FAIL | SR_BUFFER_ABORT))) status=6;
 endtask
 
 task automatic hyperflash_read_id_cfi(input logic [31:0] sector_base,
     input int unsigned word_count,read_latency,input bit autoselect,
     output logic [31:0] words[$],output int unsigned status);
-  import hyperflash_id_pkg::*;
+  import hyperflash_pkg::*;
   bit [47:0] ca;
   logic [31:0] mask[$],responses[$];
   int unsigned exit_status;

@@ -15,7 +15,7 @@ class hyperbus_transfer extends uvm_sequence_item;
   logic [31:0] effective[$];
   int unsigned ck_edges=0,active_clock_stops=0;
   bit timed_read;
-  bit hyperflash_id_cfi;
+  bit hyperflash_id_cfi,hyperflash_status_read;
   bit [31:0] hyperflash_sector_base;
   int unsigned payload_edges=0,strobe_count=0;
   bit [7:0] late_lanes,unknown_lanes;
@@ -35,6 +35,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     start_cycle=source.start_cycle;
     timed_read=source.timed_read; payload_edges=source.payload_edges;
     hyperflash_id_cfi=source.hyperflash_id_cfi; hyperflash_sector_base=source.hyperflash_sector_base;
+    hyperflash_status_read=source.hyperflash_status_read;
     strobe_count=source.strobe_count;
     late_lanes=source.late_lanes; unknown_lanes=source.unknown_lanes;
     words=source.words;
@@ -61,7 +62,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     if(register_space!==other.register_space) return 0;
     if(linear!==other.linear) return 0;
     if(extra_latency!==other.extra_latency) return 0;
-    if(hyperflash_id_cfi!=other.hyperflash_id_cfi || hyperflash_sector_base!=other.hyperflash_sector_base) return 0;
+    if(hyperflash_id_cfi!=other.hyperflash_id_cfi || hyperflash_sector_base!=other.hyperflash_sector_base ||
+       hyperflash_status_read!=other.hyperflash_status_read) return 0;
     if(masks!==other.masks || effective!==other.effective ||
        ck_edges!=other.ck_edges || active_clock_stops!=other.active_clock_stops) return 0;
     return 1;
@@ -103,6 +105,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("extra_latency",extra_latency,$bits(extra_latency),UVM_HEX);
     recorder.record_field("hyperflash_id_cfi",hyperflash_id_cfi,1,UVM_BIN);
     recorder.record_field("hyperflash_sector_base",hyperflash_sector_base,32,UVM_HEX);
+    recorder.record_field("hyperflash_status_read",hyperflash_status_read,1,UVM_BIN);
     recorder.record_field("ck_edges",ck_edges,32,UVM_DEC);
     recorder.record_field("active_clock_stops",active_clock_stops,32,UVM_DEC);
     foreach(effective[i]) recorder.record_field($sformatf("effective[%0d]",i),effective[i],32,UVM_HEX);
@@ -219,7 +222,9 @@ class hyperbus_monitor extends uvm_monitor;
 
   transfer_t frame;
   logic old_ck,old_rwds;
-  hyperflash_id_pkg::id_cfi_state_t observed_hyperflash_id;
+  hyperflash_pkg::id_cfi_state_t observed_hyperflash_id;
+  hyperflash_pkg::program_state_t observed_hyperflash_program;
+  bit observed_hyperflash_status_pending;
   bit data_ck_low;
   realtime data_ck_fall_ns;
   function bit hyperram_profile();
@@ -314,6 +319,8 @@ class hyperbus_monitor extends uvm_monitor;
     if(captures.size()) captures[$].closed=1;
     captures.delete(); frame=null; old_ck=0; old_rwds=0;
     observed_hyperflash_id='0;
+    observed_hyperflash_program='0;
+    observed_hyperflash_status_pending=0;
   endfunction
 
   function void append_payload(logic [7:0] value,logic rwds_mask);
@@ -419,12 +426,25 @@ class hyperbus_monitor extends uvm_monitor;
         end
         if(hyperram_profile()) observe_register();
         if(cfg.monitor_hyperflash_sector_words) begin
-          if(frame.write_en && !frame.malformed &&
-             (frame.words.size()!=1 || !hyperflash_id_pkg::apply_id_cfi_command(observed_hyperflash_id,
-               frame.address,frame.words[0][7:0],cfg.monitor_hyperflash_sector_words))) begin
-            frame.malformed=1; frame.reason="Invalid HyperFlash ID-CFI command";
+          if(frame.write_en) begin
+            hyperflash_pkg::flash_action_t action;
+            if(frame.malformed) action=hyperflash_pkg::abort_program_sequence(observed_hyperflash_program);
+            else action=hyperflash_pkg::decode_flash_command(observed_hyperflash_id,observed_hyperflash_program,
+                frame.address,frame.words,cfg.monitor_hyperflash_sector_words);
+            case(action)
+              hyperflash_pkg::CMD_STATUS: observed_hyperflash_status_pending=1;
+              hyperflash_pkg::CMD_CLEAR,hyperflash_pkg::CMD_RESET: observed_hyperflash_status_pending=0;
+              hyperflash_pkg::CMD_INVALID,hyperflash_pkg::CMD_BUFFER_ABORT: begin
+                observed_hyperflash_id.unlock_step=0;
+                if(!frame.malformed) frame.reason="Invalid HyperFlash command or program load";
+                frame.malformed=1;
+              end
+              default: ;
+            endcase
+          end else if(!frame.register_space && observed_hyperflash_status_pending) begin
+            frame.hyperflash_status_read=1;
+            observed_hyperflash_status_pending=0;
           end
-          if(frame.write_en && frame.malformed) observed_hyperflash_id.unlock_step=0;
           frame.hyperflash_id_cfi=observed_hyperflash_id.active;
           frame.hyperflash_sector_base=observed_hyperflash_id.sector_base;
         end
