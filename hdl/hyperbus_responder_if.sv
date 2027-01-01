@@ -804,16 +804,26 @@ interface hyperbus_responder_if  (
     reset_registers(); return 1;
   endfunction
 
+  function automatic int unsigned hyperflash_read_wrap();
+    int unsigned configured_wrap;
+    configured_wrap=flash_config_wrap(hyperflash_active_cr);
+    return hyperflash_use_config_timing && configured_wrap ? configured_wrap : wrap_words;
+  endfunction
+
   function automatic longint unsigned extended_address(input packet q,input int unsigned index);
     longint unsigned base;
     int unsigned wrap;
     bit use_hybrid;
     base=q.address;
     if(hyperram64 && q.meta[1]) return base;
-    if(q.meta[0] || q.meta[1]) return base+index;
+    if(q.meta[0] || q.meta[1]) begin
+      if(hyperflash && !q.write && !q.meta[1] && !hyperflash_id.active &&
+         capacity_words && base<capacity_words) return (base+index)%capacity_words;
+      return base+index;
+    end
     wrap=wrap_words; use_hybrid=hybrid;
-    if(hyperflash && hyperflash_use_config_timing) begin
-      if(flash_config_wrap(hyperflash_active_cr)) wrap=flash_config_wrap(hyperflash_active_cr);
+    if(hyperflash) begin
+      wrap=hyperflash_read_wrap();
       if(wrap==32) use_hybrid=0;
     end
     if(hyperram128 && q.address[22]) begin
@@ -824,8 +834,8 @@ interface hyperbus_responder_if  (
     if(use_hybrid && index>=wrap) return base-base%wrap+index;
     return base-base%wrap+(base%wrap+index)%wrap;
   endfunction
-  // Preserve the legacy low-word view for callers. Check extended addresses
-  // before array indexing so a linear or hybrid carry cannot alias word zero.
+  // Preserve the legacy low-word view while keeping address-window checks
+  // ahead of array indexing. HyperFlash linear reads wrap at device capacity.
   function automatic bit[31:0] address_at(input packet q,input int unsigned index);
     return extended_address(q,index);
   endfunction
@@ -1000,6 +1010,7 @@ interface hyperbus_responder_if  (
           end
         end else begin
           bit status_read,embedded_busy,program_suspended,erase_suspended;
+          int unsigned flash_page_pause_ck,flash_page_words;
           ecc_space_t config_read;
           interrupt_access_t irq_read;
           bit ecc_seen[bit [31:0]];
@@ -1007,6 +1018,8 @@ interface hyperbus_responder_if  (
           status_read=0; embedded_busy=0; program_suspended=0; erase_suspended=0;
           config_read=ECC_ARRAY;
           irq_read=IRQ_NONE;
+          flash_page_pause_ck=0;
+          flash_page_words=0;
           if(hyperflash) begin
             advance_hyperflash_operations();
             status_read=hyperflash_status_pending;
@@ -1023,6 +1036,14 @@ interface hyperbus_responder_if  (
             status_word=embedded_busy?16'h0000:(SR_READY | hyperflash_status_errors |
                         (program_suspended?SR_PROGRAM_SUSPEND:16'h0000) |
                         (erase_suspended?SR_ERASE_SUSPEND:16'h0000));
+            if(!status_read && !embedded_busy && !hyperflash_program_cfg.aborted &&
+               !hyperflash_embedded_error && !hyperflash_id.active &&
+               config_read==ECC_ARRAY && irq_read==IRQ_NONE && hyperflash_ecc.space==ECC_ARRAY &&
+               hyperflash_protection.space==PROTECTION_ARRAY &&
+               (ca[45] || hyperflash_read_wrap()==2*FLASH_READ_PAGE_WORDS)) begin
+              flash_page_words=flash_first_page_words(q.address[31:0]);
+              flash_page_pause_ck=flash_first_page_pause(q.address[31:0],access_latency);
+            end
           end
           dq_oe=1; rwds_oe=1;
           while(mapped || q.data.size()<r.data.size()) begin
@@ -1043,6 +1064,13 @@ interface hyperbus_responder_if  (
               q.rejected_address=effective; q.code[err]=1; wait(1'b0);
             end
             addr=effective[31:0];
+            if(flash_page_pause_ck && q.data.size()==flash_page_words) begin
+              repeat(flash_page_pause_ck) begin
+                @(ck); @(ck);
+                q.read_pause_ck++;
+                q.read_page_pause_ck++;
+              end
+            end
             if(hyperram64 && !ca[46] && q.side.size()) begin
               bit row_pause;
               int unsigned pause_ck;

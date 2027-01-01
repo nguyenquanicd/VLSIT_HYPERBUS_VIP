@@ -1,0 +1,11 @@
+# HyperFlash page crossing during burst reads
+
+HyperFlash reads transmit one 16-bit word per CK cycle while RWDS is toggling. For a linear read or a 64-byte wrapped read, the first crossing of a 16-word page can require idle clocks. The array begins fetching from an 8-word subpage. The responder computes the first crossing delay in clocks as the greater of zero and `initial_latency + (start_word % 8) - 16`. It drives RWDS low for the delay, then resumes the same burst. Subsequent pages are prefetched. The 16-byte and 32-byte wrapped reads stay within a page and require no such delay.
+
+For a linear burst starting at word `0x123457` with 12 clocks of initial latency, the responder sends nine words through `0x12345F`, pauses for three clocks, then continues at `0x123460`. A 64-byte wrapped burst starting at word `0x1E` with 16 clocks of initial latency sends `0x1E` and `0x1F`, pauses for six clocks, then wraps to `0x00` in the same 32-word group. An array linear burst that continues past the last physical word resumes at word zero.
+
+Use `hyperflash_read_burst` or the UVM sequence `hyperbus_hyperflash_read_burst_seq`. Set the latency and wrap length to the target settings. The controller keeps CK running through the calculated pause and completes the requested word count in one transaction. The existing bench `read_stall_budget_ck` can supply a larger timeout budget. Status 3 reports an incomplete strobe transfer.
+
+The responder records actual pause clocks in `read_pause_ck` and `read_page_pause_ck`. Set `monitor_use_rwds` to measure the clock and strobe counts. The passive monitor records `read_idle_ck` and the expected HyperFlash pause in `hyperflash_expected_page_pause_ck`. Set `monitor_capacity_words` to decode effective word addresses across device rollover. Gate review and runtime verification are deferred.
+
+[Infineon HyperFlash datasheet, read timing and first page crossing](https://www.infineon.com/assets/row/public/documents/10/49/infineon-512mb-64mb256mb-32mb128mb-16mb1-8v-3-datasheet-en.pdf#page=16) · [Page-crossing formula](https://www.infineon.com/assets/row/public/documents/10/49/infineon-512mb-64mb256mb-32mb128mb-16mb1-8v-3-datasheet-en.pdf#page=18) · [64-byte wrapped burst examples](https://www.infineon.com/assets/row/public/documents/10/49/infineon-512mb-64mb256mb-32mb128mb-16mb1-8v-3-datasheet-en.pdf#page=46)

@@ -174,6 +174,19 @@ package hyperflash_pkg;
     endcase
   endfunction
 
+  localparam int unsigned FLASH_READ_PAGE_WORDS=16, FLASH_READ_SUBPAGE_WORDS=8;
+
+  function automatic int unsigned flash_first_page_words(input bit [31:0] address);
+    return FLASH_READ_PAGE_WORDS-address%FLASH_READ_PAGE_WORDS;
+  endfunction
+
+  function automatic int unsigned flash_first_page_pause(input bit [31:0] address,
+      input int unsigned initial_latency);
+    int unsigned access_time;
+    access_time=initial_latency+address%FLASH_READ_SUBPAGE_WORDS;
+    return access_time>FLASH_READ_PAGE_WORDS ? access_time-FLASH_READ_PAGE_WORDS : 0;
+  endfunction
+
   function automatic bit valid_flash_config(input logic [15:0] value);
     return !$isunknown(value) && (value & FLASH_CR_RESERVED)==FLASH_CR_RESERVED &&
            flash_config_latency(value)!=0 && flash_config_wrap(value)!=0;

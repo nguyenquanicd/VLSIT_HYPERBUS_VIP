@@ -193,6 +193,26 @@ class hyperbus_hyperflash_configuration_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_configuration_cmd) hyperbus_hyperflash_configuration_seq;
 
+class hyperbus_hyperflash_read_burst_cmd extends hyperbus_service_item;
+  logic [31:0] p_word_address=0;
+  logic [15:0] p_data[$];
+  int unsigned p_word_count=16,p_read_latency=16,p_wrap_words=16;
+  bit p_linear=1;
+  `uvm_object_utils_begin(hyperbus_hyperflash_read_burst_cmd)
+    `uvm_field_int(p_word_address,UVM_DEFAULT)
+    `uvm_field_queue_int(p_data,UVM_DEFAULT)
+    `uvm_field_int(p_word_count,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_wrap_words,UVM_DEFAULT)
+    `uvm_field_int(p_linear,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_read_burst_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_read_burst(p_word_address,p_word_count,p_read_latency,p_linear,p_wrap_words,p_data,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_read_burst_cmd) hyperbus_hyperflash_read_burst_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;

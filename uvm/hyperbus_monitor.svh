@@ -25,6 +25,7 @@ class hyperbus_transfer extends uvm_sequence_item;
   bit hyperflash_combined_protection_read;
   bit [31:0] hyperflash_sector_base;
   int unsigned payload_edges=0,strobe_count=0;
+  int unsigned read_idle_ck=0,hyperflash_expected_page_pause_ck=0;
   bit [7:0] late_lanes,unknown_lanes;
   string reason;
   `uvm_object_utils(hyperbus_transfer)
@@ -51,6 +52,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     hyperflash_protection_space=source.hyperflash_protection_space;
     hyperflash_combined_protection_read=source.hyperflash_combined_protection_read;
     strobe_count=source.strobe_count;
+    read_idle_ck=source.read_idle_ck;
+    hyperflash_expected_page_pause_ck=source.hyperflash_expected_page_pause_ck;
     late_lanes=source.late_lanes; unknown_lanes=source.unknown_lanes;
     words=source.words;
     ca=source.ca;
@@ -68,6 +71,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     if(!$cast(other,rhs) || other==null) return 0;
     if(timed_read!=other.timed_read || payload_edges!=other.payload_edges ||
        strobe_count!=other.strobe_count || late_lanes!=other.late_lanes ||
+       read_idle_ck!=other.read_idle_ck ||
+       hyperflash_expected_page_pause_ck!=other.hyperflash_expected_page_pause_ck ||
        unknown_lanes!=other.unknown_lanes) return 0;
     if(words!==other.words) return 0;
     if(ca!==other.ca) return 0;
@@ -140,6 +145,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     foreach(masks[i]) recorder.record_field($sformatf("masks[%0d]",i),masks[i],$bits(masks[i]),UVM_HEX);
     recorder.record_field("timed_read",timed_read,1,UVM_BIN);
     recorder.record_field("strobe_count",strobe_count,32,UVM_DEC);
+    recorder.record_field("read_idle_ck",read_idle_ck,32,UVM_DEC);
+    recorder.record_field("hyperflash_expected_page_pause_ck",hyperflash_expected_page_pause_ck,32,UVM_DEC);
     recorder.record_field("payload_edges",payload_edges,32,UVM_DEC);
     recorder.record_field("late_lanes",late_lanes,8,UVM_HEX);
     recorder.record_field("unknown_lanes",unknown_lanes,8,UVM_HEX);
@@ -268,6 +275,16 @@ class hyperbus_monitor extends uvm_monitor;
   function bit hyperram_profile();
     return cfg.monitor_hyperram64 || cfg.monitor_hyperram128;
   endfunction
+  function int unsigned observed_flash_latency();
+    int unsigned configured_latency;
+    configured_latency=hyperflash_pkg::flash_config_latency(observed_hyperflash_active_cr);
+    return observed_hyperflash_config_timing && configured_latency ? configured_latency : cfg.monitor_latency;
+  endfunction
+  function int unsigned observed_flash_wrap();
+    int unsigned configured_wrap;
+    configured_wrap=hyperflash_pkg::flash_config_wrap(observed_hyperflash_active_cr);
+    return observed_hyperflash_config_timing && configured_wrap ? configured_wrap : cfg.monitor_wrap_words;
+  endfunction
   function logic [15:0] observed_config0(logic [31:0] addr);
     return (cfg.monitor_hyperram128 && addr[22])?observed_cr0_upper:observed_cr0;
   endfunction
@@ -375,19 +392,21 @@ class hyperbus_monitor extends uvm_monitor;
       index=frame.words.size();
       wrap=hyperram_profile()?hyperram64_pkg::wrap_of(cr0):cfg.monitor_wrap_words;
       hybrid=hyperram_profile()?!cr0[2]:cfg.monitor_hybrid;
-      if(cfg.monitor_hyperflash_sector_words && observed_hyperflash_config_timing) begin
-        if(hyperflash_pkg::flash_config_wrap(observed_hyperflash_active_cr))
-          wrap=hyperflash_pkg::flash_config_wrap(observed_hyperflash_active_cr);
+      if(cfg.monitor_hyperflash_sector_words) begin
+        wrap=observed_flash_wrap();
         if(wrap==32) hybrid=0;
       end
       origin=frame.address-frame.address%wrap;
       if(hyperram_profile() && frame.register_space)
         effective=frame.address;
       else if(frame.linear || frame.register_space || (cfg.monitor_hyperflash_sector_words && frame.write_en))
-        effective=frame.address+index;
+        effective=64'(frame.address)+index;
       else if(hybrid && index>=wrap)
         effective=origin+index;
       else effective=origin+(frame.address%wrap+index)%wrap;
+      if(cfg.monitor_hyperflash_sector_words && !frame.write_en && !frame.register_space &&
+         frame.linear && !observed_hyperflash_id.active && cfg.monitor_capacity_words &&
+         frame.address<cfg.monitor_capacity_words) effective%=cfg.monitor_capacity_words;
       frame.effective.push_back(effective[31:0]);
       if(effective>=64'h100000000 || (!frame.register_space &&
          cfg.monitor_capacity_words && effective>=cfg.monitor_capacity_words)) begin
@@ -419,6 +438,7 @@ class hyperbus_monitor extends uvm_monitor;
   endfunction
 
   function void collect_read();
+    int unsigned pause_budget;
     if(captures.size()) captures[$].closed=1;
     foreach(captures[i]) begin
       frame.late_lanes|=~captures[i].ready;
@@ -429,10 +449,27 @@ class hyperbus_monitor extends uvm_monitor;
     if(frame.late_lanes || frame.unknown_lanes) begin
       frame.malformed=1; frame.reason="late or unknown DQ sample";
     end
+    pause_budget=frame.register_space?0:cfg.monitor_read_stall_budget_ck;
+    if(cfg.monitor_hyperflash_sector_words && !frame.register_space && !observed_hyperflash_id.active &&
+       !observed_hyperflash_status_pending &&
+       observed_hyperflash_protection.space==hyperflash_pkg::PROTECTION_ARRAY &&
+       observed_hyperflash_ecc.space==hyperflash_pkg::ECC_ARRAY &&
+       observed_hyperflash_interrupt==hyperflash_pkg::IRQ_NONE &&
+       (frame.linear || observed_flash_wrap()==2*hyperflash_pkg::FLASH_READ_PAGE_WORDS) &&
+       frame.words.size()>hyperflash_pkg::flash_first_page_words(frame.address)) begin
+      frame.hyperflash_expected_page_pause_ck=
+          hyperflash_pkg::flash_first_page_pause(frame.address,observed_flash_latency());
+      if(frame.hyperflash_expected_page_pause_ck>pause_budget)
+        pause_budget=frame.hyperflash_expected_page_pause_ck;
+    end
+    if(frame.payload_edges>=frame.strobe_count)
+      frame.read_idle_ck=(frame.payload_edges-frame.strobe_count)/2;
     if(frame.payload_edges<frame.strobe_count ||
        ((frame.payload_edges-frame.strobe_count)%2)!=0 ||
-       (frame.payload_edges-frame.strobe_count)>2*64'(frame.register_space?0:cfg.monitor_read_stall_budget_ck)) begin
+       frame.read_idle_ck>pause_budget) begin
       frame.malformed=1; frame.reason="RWDS and CK counts differ beyond pause budget";
+    end else if(frame.read_idle_ck<frame.hyperflash_expected_page_pause_ck) begin
+      frame.malformed=1; frame.reason="Missing HyperFlash page crossing pause";
     end
     captures.delete();
   endfunction
@@ -630,9 +667,7 @@ class hyperbus_monitor extends uvm_monitor;
           logic [15:0] cr0;
           cr0=observed_config0(frame.address);
           latency=hyperram_profile()?hyperram64_pkg::latency_of(cr0):cfg.monitor_latency;
-          if(cfg.monitor_hyperflash_sector_words && observed_hyperflash_config_timing &&
-             hyperflash_pkg::flash_config_latency(observed_hyperflash_active_cr))
-            latency=hyperflash_pkg::flash_config_latency(observed_hyperflash_active_cr);
+          if(cfg.monitor_hyperflash_sector_words) latency=observed_flash_latency();
           if(hyperram_profile() && ((cfg.monitor_hyperram128 || cr0[3]) && frame.extra_latency!==1 ||
              $isunknown(frame.extra_latency))) frame.malformed=1;
           skip=2*(latency*(frame.extra_latency===1?2:1)-3);

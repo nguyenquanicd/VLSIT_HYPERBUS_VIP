@@ -48,7 +48,7 @@ task automatic transfer_segment(
   output logic [31:0] responses[$],
   output int unsigned status,input realtime delays[8],
   input bit adapt,input int unsigned max_ck,output int unsigned used,initial_ck,
-  input bit flash_command=0
+  input bit flash_command=0,input int unsigned min_stall_ck=0
 );
   status=0; responses.delete(); used=0; initial_ck=0;
   begin : execute_block
@@ -60,6 +60,7 @@ task automatic transfer_segment(
   int unsigned stall_ck,stop_after,stop_ticks;
   cmd={ca_hi[15:0],ca_lo};
   stall_ck=(cmd[47] && !cmd[46])?read_stall_budget_ck:0;
+  if(cmd[47] && !cmd[46] && min_stall_ck>stall_ck) stall_ck=min_stall_ck;
   stop_after=(cmd[46] || flash_command)?0:clock_stop_after_words;
   stop_ticks=clock_stop_ticks;
   foreach(delays[k]) if(delays[k]<0) begin status=1; return; end
@@ -159,6 +160,30 @@ endtask
 function automatic bit [47:0] make_ca(input bit rd,reg_space,linear,input bit [31:0] word_address);
   return {rd,reg_space,linear,word_address[31:3],13'b0,word_address[2:0]};
 endfunction
+
+task automatic hyperflash_read_burst(input logic [31:0] word_address,
+    input int unsigned word_count,read_latency,input bit linear,
+    input int unsigned wrap_words,output logic [15:0] data[$],output int unsigned status);
+  import hyperflash_pkg::*;
+  bit [47:0] ca;
+  logic [31:0] words[$],mask[$],responses[$];
+  realtime delays[8];
+  int unsigned pause_ck,used,initial_ck;
+  status=1; data.delete();
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({word_address,word_count,read_latency,wrap_words}) ||
+     !word_count || !(read_latency inside {[5:16]}) ||
+     (!linear && !(wrap_words inside {8,16,32}))) return;
+  pause_ck=0;
+  if((linear || wrap_words==32) && word_count>flash_first_page_words(word_address))
+    pause_ck=flash_first_page_pause(word_address,read_latency);
+  ca=make_ca(1,0,linear,word_address);
+  repeat(word_count) words.push_back(0);
+  foreach(delays[k]) delays[k]=use_lane_delays?lane_delay_ns[k]:sample_delay_ns;
+  transfer_segment(32'(ca[47:32]),ca[31:0],read_latency,1,words,mask,responses,
+                   status,delays,0,0,used,initial_ck,0,pause_ck);
+  if(rst_n!==1) status=1;
+  if(!status) foreach(words[i]) data.push_back(words[i][15:0]);
+endtask
 
 task automatic hyperflash_write_words(input logic [31:0] word_address,
     input logic [31:0] payload[$],output int unsigned status);
