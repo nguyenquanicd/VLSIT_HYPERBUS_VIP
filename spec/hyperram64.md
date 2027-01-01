@@ -40,6 +40,10 @@ The example selects four-clock variable latency and hybrid wrapping in groups of
 
 hyperbus_configured_burst_seq uses byte offsets. Set p_linear for a linear CA or leave it clear to use CR0 wrapping. The existing [byte burst](byte_burst.md) lane order, enable and effective-address rules apply. p_max_cs is an elapsed time, in ns with the supplied package. A positive value measures the reference clock period before issue and reserves setup and final sampling time. p_max_ck is a CK count. The tighter enabled limit controls splitting. Zero disables that limit. The responder sets code bit 2 on overrun. Memory writes already sampled before an overrun are not rolled back.
 
+## Hybrid Sleep
+
+See [retained-state Hybrid Sleep](hybrid_sleep.md) for CR1 bit 5, the wake pulse and standby recovery.
+
 ## Deep power down
 
 Clear CR0 bit 15 to enter deep power down. The responder discards sparse memory and returns unknown data on unwritten lanes after wakeup. The first qualifying CS pulse is a dummy access. hyperbus_hyperram_wake_seq waits 10 us for entry, asserts CS for at least 200 ns without clocking data and waits 150 us for recovery. Set the UVM watchdog above the entire wait. The responder marks the wake pulse with code bit 6 and ignored early accesses with bit 7. Wake restores reset register values. Hardware reset during sleep also restores the defaults. Allow the recovery interval before the next access.

@@ -19,6 +19,11 @@ package hyperram64_pkg;
   endfunction
 
   localparam bit [15:0] RESET_CR0=16'h8f1f,RESET_CR1=16'h0002;
+  localparam time HS_ENTRY=3us,HS_MIN_PULSE=60ns,HS_MAX_PULSE=3us,HS_RECOVERY=100us;
+
+  function automatic bit valid_hs_wake(input realtime since_entry,pulse);
+    return since_entry>=HS_ENTRY && pulse>=HS_MIN_PULSE && pulse<=HS_MAX_PULSE;
+  endfunction
   function automatic int unsigned latency_of(input logic [15:0] value);
     case(value[7:4])
       0:return 5;
@@ -41,7 +46,7 @@ package hyperram64_pkg;
     if($isunknown(value)) return 0;
     case(register_offset(addr,stacked))
       CR0:return value[11:8]==4'hf && latency_of(value)!=0 && (!stacked || (value[15] && value[3]));
-      CR1:return !value[15:2];
+      CR1:return !(value & (stacked ? 16'hfffc : 16'hffdc));
       default:return 0;
     endcase
   endfunction

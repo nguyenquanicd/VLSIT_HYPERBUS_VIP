@@ -138,7 +138,7 @@ class hyperbus_monitor extends uvm_monitor;
   logic [15:0] observed_cr1=hyperram64_pkg::RESET_CR1;
   logic [15:0] observed_cr0_upper=hyperram64_pkg::RESET_CR0;
   logic [15:0] observed_cr1_upper=hyperram64_pkg::RESET_CR1;
-  bit wake_low;
+  bit wake_low,wake_hybrid_recovery;
   realtime sleep_entry,wake_start,wake_ready;
   virtual function void post_observe(transfer_t item);
   endfunction
@@ -184,7 +184,10 @@ class hyperbus_monitor extends uvm_monitor;
       if(cfg.vif.mon.rst_n!==1) begin
         if(!in_reset) begin
           terminate_partial(1);
-          if(!observed_cr0[15] || $realtime<wake_ready) wake_ready=$realtime+150us;
+          if(!observed_cr0[15] || ($realtime<wake_ready && !wake_hybrid_recovery))
+            wake_ready=$realtime+150us;
+          else if(observed_cr1[5] || $realtime<wake_ready)
+            wake_ready=$realtime+hyperram64_pkg::HS_RECOVERY;
           reset_registers();
         end
         in_reset=1; continue;
@@ -240,7 +243,10 @@ class hyperbus_monitor extends uvm_monitor;
       end else if(offset==hyperram64_pkg::CR0) begin
         observed_cr0=frame.words[0][15:0];
         if(!observed_cr0[15]) sleep_entry=$realtime;
-      end else observed_cr1=frame.words[0][15:0];
+      end else begin
+        observed_cr1=frame.words[0][15:0];
+        if(observed_cr1[5]) sleep_entry=$realtime;
+      end
     end else begin
       foreach(frame.words[i]) if(frame.words[i]!==frame.words[0]) begin
         frame.malformed=1; frame.reason="register changed during read";
@@ -377,12 +383,19 @@ class hyperbus_monitor extends uvm_monitor;
       if(p.cs_n===1) wait_for_cs_high=0;
       return;
     end
-    if(cfg.monitor_hyperram64 && !cfg.monitor_hyperram128 && !observed_cr0[15]) begin
+    if(cfg.monitor_hyperram64 && !cfg.monitor_hyperram128 && (!observed_cr0[15] || observed_cr1[5])) begin
       if(p.cs_n===0 && !wake_low) begin wake_low=1; wake_start=$realtime; end
       if(p.cs_n===1 && wake_low) begin
         wake_low=0;
-        if(wake_start-sleep_entry>=10us && $realtime-wake_start>=200ns) begin
-          reset_registers(); wake_ready=$realtime+150us;
+        if(!observed_cr0[15]) begin
+          if(wake_start-sleep_entry>=10us && $realtime-wake_start>=200ns) begin
+            reset_registers(); wake_ready=$realtime+150us;
+            wake_hybrid_recovery=0;
+          end
+        end else if(hyperram64_pkg::valid_hs_wake(wake_start-sleep_entry,$realtime-wake_start)) begin
+          observed_cr1[5]=0;
+          wake_ready=wake_start+hyperram64_pkg::HS_RECOVERY;
+          wake_hybrid_recovery=1;
         end
       end
       return;

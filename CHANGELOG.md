@@ -1,5 +1,7 @@
 # Unreleased
 
+Added retained-state Hybrid Sleep for the single-die HyperRAM profile, including CR1 entry, CS wake qualification and passive recovery tracking.
+
 Initial unverified initiator and pin monitor preview.
 
 ## Unreleased block API

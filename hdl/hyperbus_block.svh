@@ -696,7 +696,7 @@ task automatic hyperram_register(input bit rd,input bit [31:0] word_addr,
   result='x; status=1;
   offset=register_offset(word_addr,hyperram128_mode);
   cr0=active_config0(word_addr);
-  if($isunknown(known_latency) || !valid_register(word_addr,hyperram128_mode) ||
+  if(active_cr1[5] || $isunknown(known_latency) || !valid_register(word_addr,hyperram128_mode) ||
      (!rd && !valid_write(word_addr,value,hyperram128_mode))) return;
   if(known_latency) begin
     if(!rd || offset!=CR0 || !(known_latency inside {[3:6]}) ||
@@ -730,17 +730,28 @@ task automatic hyperram_register(input bit rd,input bit [31:0] word_addr,
 endtask
 
 task automatic hyperram_wake(output int unsigned status);
+  import hyperram64_pkg::*;
+  localparam time WAKE_PULSE=200ns;
+  bit hybrid_sleep;
+  hybrid_sleep=active_cr1[5];
   status=1;
-  if(hyperram128_mode || active_cr0[15] || rst_n!==1) return;
+  if(hyperram128_mode || (active_cr0[15] && !hybrid_sleep) || rst_n!==1) return;
   idle();
   fork begin
     fork
       begin
-        #10us; tick(); cs_n=0;
-        #200ns; tick(); cs_n=1;
-        #150us; tick();
-        active_cr0=hyperram64_pkg::RESET_CR0;
-        active_cr1=hyperram64_pkg::RESET_CR1;
+        if(hybrid_sleep) begin
+          #(HS_ENTRY); tick(); cs_n=0;
+          #(WAKE_PULSE); cs_n=1;
+          #(HS_RECOVERY-WAKE_PULSE); tick();
+          active_cr1[5]=0;
+        end else begin
+          #10us; tick(); cs_n=0;
+          #200ns; tick(); cs_n=1;
+          #150us; tick();
+          active_cr0=RESET_CR0;
+          active_cr1=RESET_CR1;
+        end
         status=0;
       end
       wait(rst_n!==1);
@@ -776,7 +787,7 @@ task automatic configured_burst(input bit rd,input bit [32:0] start_byte,
   logic [15:0] cr0;
   status=1; completed=0; effective.delete(); chunks.delete();
   cr0=active_config0(start_byte[32:1]);
-  if(!cr0[15] || start_byte[32:1]>=hyperram64_pkg::device_words(hyperram128_mode) ||
+  if(active_cr1[5] || !cr0[15] || start_byte[32:1]>=hyperram64_pkg::device_words(hyperram128_mode) ||
      !bytes.size()) return;
   burst_mode=linear?0:(cr0[2]?1:2);
   wrap=hyperram64_pkg::wrap_of(cr0);
@@ -804,7 +815,7 @@ task automatic strided_burst(input bit rd,input bit [32:0] start_byte,
   logic [15:0] cr0;
   effective.delete(); chunks.delete(); initial_cycles.delete(); row_offsets.delete();
   status=1; completed=0;
-  if(!active_cr0[15] || !bytes.size() || !row_bytes) return;
+  if(active_cr1[5] || !active_cr0[15] || !bytes.size() || !row_bytes) return;
   if(bytes.size()%row_bytes || (enables.size() && (rd || enables.size()!=bytes.size()))) return;
   rows=bytes.size()/row_bytes;
   if(rows>=32'h7fffffff) return;
@@ -876,7 +887,7 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
   effective.delete(); chunks.delete(); initial_cycles.delete();
   span_offsets.delete(); span_completed.delete(); span_status.delete();
   status=1; completed=0;
-  if(!active_cr0[15] || !starts.size() || !bytes.size() ||
+  if(active_cr1[5] || !active_cr0[15] || !starts.size() || !bytes.size() ||
      lengths.size()!=starts.size() || reads.size()!=starts.size() ||
      linear.size()!=starts.size() || (enables.size() && enables.size()!=bytes.size())) return;
   if((span_max_ck.size() && span_max_ck.size()!=starts.size()) ||

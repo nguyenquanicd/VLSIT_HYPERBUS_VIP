@@ -102,7 +102,7 @@ interface hyperbus_responder_if  (
   logic [15:0] mem_words[bit[31:0]],reg_words[bit[31:0]];
   logic [15:0] fill_value='1;
   import hyperram64_pkg::*;
-  bit hyperram64,hyperram128,deep_sleep,array_invalid;
+  bit hyperram64,hyperram128,deep_sleep,array_invalid,hybrid_recovery;
   realtime nominal_refresh_ns=4000.0,next_refresh_ns,entry_ns,ready_ns;
   realtime refresh_busy_duration_ns,refresh_busy_until_ns,refresh_idle_since_ns;
   longint unsigned refresh_rows_started;
@@ -147,7 +147,7 @@ interface hyperbus_responder_if  (
   endfunction
 
   function automatic void reset_registers();
-    deep_sleep=0; ready_ns=0;
+    deep_sleep=0; hybrid_recovery=0; ready_ns=0;
     reg_words[ID0]=id_word0; reg_words[ID1]=id_word1;
     update_cr0(RESET_CR0); reg_words[CR1]=RESET_CR1;
     if(hyperram128) begin
@@ -228,12 +228,17 @@ interface hyperbus_responder_if  (
     logic [15:0] staged[bit[31:0]];
     int unsigned staged_words;
     wait(cs_n===0); selected_at=$time; selected_ns=$realtime; q=new(); edge_count=0;
-    if(hyperram64 && (deep_sleep || $realtime<ready_ns)) begin
+    if(hyperram64 && (deep_sleep || reg_words[CR1][5] || $realtime<ready_ns)) begin
       realtime low_start;
       low_start=$realtime;
       @(posedge cs_n);
       if(deep_sleep && low_start-entry_ns>=10000.0 && $realtime-low_start>=200.0) begin
         reset_registers(); ready_ns=$realtime+150000.0;
+        restart_refresh(ready_ns); q.code[6]=1;
+      end else if(reg_words[CR1][5] &&
+                  valid_hs_wake(low_start-entry_ns,$realtime-low_start)) begin
+        reg_words[CR1][5]=0;
+        hybrid_recovery=1; ready_ns=low_start+HS_RECOVERY;
         restart_refresh(ready_ns); q.code[6]=1;
       end else q.code[7]=1;
       notify_request(q); return;
@@ -401,6 +406,7 @@ interface hyperbus_responder_if  (
       else begin
         realtime base_ns;
         reg_words[CR1]=q.data[0][15:0];
+        if(reg_words[CR1][5]) entry_ns=$realtime;
         base_ns=refresh_busy_until_ns>$realtime?refresh_busy_until_ns:$realtime;
         next_refresh_ns=base_ns+refresh_ns(reg_words[CR1],nominal_refresh_ns);
       end
@@ -434,11 +440,13 @@ interface hyperbus_responder_if  (
       disable fork;
       idle();
       if(hyperram64) begin
-        bit recovering;
-        recovering=deep_sleep || $realtime<ready_ns;
+        time recovery;
+        recovery=0;
+        if(deep_sleep || ($realtime<ready_ns && !hybrid_recovery)) recovery=150us;
+        else if(reg_words[CR1][5] || $realtime<ready_ns) recovery=HS_RECOVERY;
         reset_registers();
-        if(recovering) begin
-          ready_ns=$realtime+150000.0;
+        if(recovery) begin
+          ready_ns=$realtime+recovery;
           restart_refresh(ready_ns);
         end
       end
