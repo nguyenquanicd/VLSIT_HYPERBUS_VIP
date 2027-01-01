@@ -2,6 +2,8 @@
 
 This optional digital profile follows the 64 Mb register layout, latency selection and deep power down behavior in sections 5 and 6 of the [Infineon S27KL0641 and S27KS0641 datasheet](https://www.infineon.com/assets/row/public/documents/10/49/infineon-s27kl0641-s27ks0641-s70kl1281-s70ks1281-3.0-v-1.8-v-64-mb-8-mb-128-mb-16-mb-hyperram-self-refresh-dram-datasheet-en.pdf#page=20). The generic mapped and scripted modes remain available.
 
+For the two-die devices see the [stacked 128 Mb profile](hyperram128.md).
+
 ## Setup
 
 * On the responder call configure_hyperram64() before serve and require a true return. This enables mapped storage. The argument is the nominal interval in ns for requesting refresh latency, default 4000. Select the interval for the part and temperature. CR1 scales this interval. The first eligible transaction after the interval requests extra latency. refresh_interval can still inject additional stalls by access count. This is the legacy timing stimulus. Pass a nonzero duration as the second argument for [distributed refresh windows](refresh_windows.md).

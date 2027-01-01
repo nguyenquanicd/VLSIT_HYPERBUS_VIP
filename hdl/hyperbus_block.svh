@@ -529,16 +529,41 @@ function automatic bit add_memory_window(input logic [31:0] low,high,
   return 1;
 endfunction
 
+// Shadow only the device reached by this interface. A register read can
+// resynchronize the shadow after an external configuration change.
+logic [15:0] active_cr0=hyperram64_pkg::RESET_CR0;
+logic [15:0] active_cr1=hyperram64_pkg::RESET_CR1;
+bit hyperram128_mode;
+logic [15:0] active_cr0_upper=hyperram64_pkg::RESET_CR0;
+logic [15:0] active_cr1_upper=hyperram64_pkg::RESET_CR1;
+always @(negedge rst_n) begin
+  active_cr0=hyperram64_pkg::RESET_CR0;
+  active_cr1=hyperram64_pkg::RESET_CR1;
+  active_cr0_upper=hyperram64_pkg::RESET_CR0;
+  active_cr1_upper=hyperram64_pkg::RESET_CR1;
+end
+function automatic logic [15:0] active_config0(input bit [31:0] addr);
+  return (hyperram128_mode && addr[22])?active_cr0_upper:active_cr0;
+endfunction
+function automatic int unsigned configured_latency_ceiling();
+  int unsigned lower,upper;
+  lower=hyperram64_pkg::latency_of(active_cr0);
+  upper=hyperram64_pkg::latency_of(active_cr0_upper);
+  return (hyperram128_mode && upper>lower)?upper:lower;
+endfunction
+
+
 task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
     input int unsigned burst_mode,wrap_words,latency,input bit variable_latency,
     input int unsigned max_ck,recovery_ticks,input bit high_byte_first,
     input bit adapt,input int unsigned region_words,
     inout logic [7:0] bytes[$],input bit enables[$],
     output bit [31:0] effective[$],output int unsigned chunks[$],initial_cycles[$],
-    output int unsigned completed,status);
+    output int unsigned completed,status,
+    input bit derive_stack_latency=0);
   longint unsigned base,total;
   realtime delays[8];
-  int unsigned used,initial_ck;
+  int unsigned used,initial_ck,budget_latency;
 
   int unsigned limit,index,offset,n,rc;
   logic [31:0] data_q[$],masks_q[$],responses[$];
@@ -548,13 +573,17 @@ task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
   if(!bytes.size() || burst_mode>2 || latency<3 || latency>32'h1fffffff ||
      (burst_mode && !(wrap_words inside {8,16,32,64})) ||
      (enables.size() && (rd || enables.size()!=bytes.size()))) return;
-  if(max_ck && max_ck<=worst_initial_and_stall_ck(rd,latency)) return;
+  budget_latency=(hyperram128_mode && derive_stack_latency)?configured_latency_ceiling():latency;
+  if(hyperram128_mode) variable_latency=0;
+  if(max_ck && max_ck<=worst_initial_and_stall_ck(rd,budget_latency)) return;
   if(!rd) foreach(bytes[k]) begin
     if((!enables.size() || enables[k]) && $isunknown(bytes[k])) return;
   end
   offset=start_byte[0]; base=start_byte>>1;
   total=(64'(bytes.size())+offset+1)/2;
   if(span_word(base,total-1,burst_mode,wrap_words)>64'hffffffff) return;
+  if(hyperram128_mode && span_word(base,total-1,burst_mode,wrap_words)>=
+     hyperram64_pkg::device_words(1)) return;
   if(memory_windows.size()) begin
     for(int j=0;j<total;j++) begin
       longint unsigned addr;
@@ -564,18 +593,29 @@ task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
   end
   // Validate the worst case above, then prepare the largest possible
   // segment. RWDS can shorten it before the first data edge.
-  limit=max_ck?max_ck-((adapt && variable_latency)?latency:2*latency)-
+  limit=max_ck?max_ck-((adapt && variable_latency)?budget_latency:2*budget_latency)-
          (rd?read_stall_budget_ck:0):total;
   index=0;
   while(index<total) begin
     bit [31:0] first;
     bit linear;
+    int unsigned segment_latency;
     first=span_word(base,index,burst_mode,wrap_words);
+    segment_latency=(hyperram128_mode && derive_stack_latency)?
+                    hyperram64_pkg::latency_of(active_config0(first)):latency;
     // Use the native CA for the first segment. A subsequent CA would
     // restart the hybrid wrap counter, so continue in linear runs.
     linear=!burst_mode || index!=0;
     n=total-index;
     if(n>limit) n=limit;
+    if(hyperram128_mode) begin
+      for(int j=1;j<n;j++) begin
+        if(span_word(base,index+j,burst_mode,wrap_words)/hyperram64_pkg::DIE_WORDS!=
+           first/hyperram64_pkg::DIE_WORDS) begin
+          n=j; break;
+        end
+      end
+    end
     if(region_words) begin
       if(!burst_mode || index) begin
         int unsigned room;
@@ -620,7 +660,7 @@ task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
       end
       data_q.push_back(value); masks_q.push_back(mask);
     end
-    transfer_segment(ca[47:32],ca[31:0],latency,variable_latency,
+    transfer_segment(ca[47:32],ca[31:0],segment_latency,variable_latency,
                      data_q,masks_q,responses,rc,delays,adapt,max_ck,used,initial_ck);
     if(rc) begin status=rc; return; end
     n=used; initial_cycles.push_back(initial_ck);
@@ -642,15 +682,6 @@ task automatic planned_burst(input bit rd,input bit [32:0] start_byte,
   status=0;
 endtask
 
-// Shadow only the device reached by this interface. A register read can
-// resynchronize the shadow after an external configuration change.
-logic [15:0] active_cr0=hyperram64_pkg::RESET_CR0;
-logic [15:0] active_cr1=hyperram64_pkg::RESET_CR1;
-always @(negedge rst_n) begin
-  active_cr0=hyperram64_pkg::RESET_CR0;
-  active_cr1=hyperram64_pkg::RESET_CR1;
-end
-
 task automatic hyperram_register(input bit rd,input bit [31:0] word_addr,
     input logic [15:0] value,input int unsigned recovery_ticks,
     output logic [15:0] result,output int unsigned status,
@@ -660,17 +691,22 @@ task automatic hyperram_register(input bit rd,input bit [31:0] word_addr,
   bit [47:0] ca;
   int unsigned latency;
   bit variable_latency;
+  bit [31:0] offset;
+  logic [15:0] cr0;
   result='x; status=1;
-  if($isunknown(known_latency) || !(word_addr inside {ID0,ID1,CR0,CR1}) ||
-     (!rd && !valid_write(word_addr,value))) return;
+  offset=register_offset(word_addr,hyperram128_mode);
+  cr0=active_config0(word_addr);
+  if($isunknown(known_latency) || !valid_register(word_addr,hyperram128_mode) ||
+     (!rd && !valid_write(word_addr,value,hyperram128_mode))) return;
   if(known_latency) begin
-    if(!rd || word_addr!=CR0 || !(known_latency inside {[3:6]})) return;
+    if(!rd || offset!=CR0 || !(known_latency inside {[3:6]}) ||
+       (hyperram128_mode && known_variable_latency)) return;
     latency=known_latency;
     variable_latency=known_variable_latency;
   end else begin
-    if(!active_cr0[15]) return;
-    latency=latency_of(active_cr0);
-    variable_latency=!active_cr0[3];
+    if(!cr0[15]) return;
+    latency=latency_of(cr0);
+    variable_latency=!cr0[3];
   end
   words.push_back(rd?0:value);
   ca=make_ca(rd,1,1,word_addr);
@@ -678,19 +714,24 @@ task automatic hyperram_register(input bit rd,input bit [31:0] word_addr,
                  words,masks,responses,status);
   if(status) return;
   result=words[0][15:0];
-  if($isunknown(result) || (word_addr inside {CR0,CR1} && !valid_write(word_addr,result)) ||
+  if($isunknown(result) || (offset inside {CR0,CR1} && !valid_write(word_addr,result,hyperram128_mode)) ||
      (known_latency && (!result[15] || latency_of(result)!=latency || !result[3]!=variable_latency))) begin
     repeat(recovery_ticks) tick();
     status=2; return;
   end
-  if(word_addr==CR0) active_cr0=result;
-  if(word_addr==CR1) active_cr1=result;
+  if(hyperram128_mode && word_addr[22]) begin
+    if(offset==CR0) active_cr0_upper=result;
+    if(offset==CR1) active_cr1_upper=result;
+  end else begin
+    if(offset==CR0) active_cr0=result;
+    if(offset==CR1) active_cr1=result;
+  end
   repeat(recovery_ticks) tick();
 endtask
 
 task automatic hyperram_wake(output int unsigned status);
   status=1;
-  if(active_cr0[15] || rst_n!==1) return;
+  if(hyperram128_mode || active_cr0[15] || rst_n!==1) return;
   idle();
   fork begin
     fork
@@ -719,7 +760,7 @@ task automatic cs_budget(input bit rd,input time max_cs,inout int unsigned max_c
     tick(); start_edge=$realtime; tick(); period_ns=$realtime-start_edge;
     if(period_ns<=0 || rst_n!==1) return;
     cycles=$floor((real'(max_cs)/period_ns-(rd?5.0:1.0)-clock_stop_ticks)/4.0);
-    if(cycles<=worst_initial_and_stall_ck(rd,hyperram64_pkg::latency_of(active_cr0))) return;
+    if(cycles<=worst_initial_and_stall_ck(rd,configured_latency_ceiling())) return;
     if(cycles<2147483647.0 && (!max_ck || cycles<max_ck)) max_ck=int'(cycles);
   end
   status=0;
@@ -732,20 +773,24 @@ task automatic configured_burst(input bit rd,input bit [32:0] start_byte,
     output int unsigned completed,status);
   int unsigned burst_mode,wrap;
   longint unsigned count;
+  logic [15:0] cr0;
   status=1; completed=0; effective.delete(); chunks.delete();
-  if(!active_cr0[15] || start_byte>=33'h800000 || !bytes.size()) return;
-  burst_mode=linear?0:(active_cr0[2]?1:2);
-  wrap=hyperram64_pkg::wrap_of(active_cr0);
+  cr0=active_config0(start_byte[32:1]);
+  if(!cr0[15] || start_byte[32:1]>=hyperram64_pkg::device_words(hyperram128_mode) ||
+     !bytes.size()) return;
+  burst_mode=linear?0:(cr0[2]?1:2);
+  wrap=hyperram64_pkg::wrap_of(cr0);
   count=(64'(bytes.size())+start_byte[0]+1)/2;
-  if(span_word(start_byte>>1,count-1,burst_mode,wrap)>=64'h400000) return;
+  if(span_word(start_byte>>1,count-1,burst_mode,wrap)>=hyperram64_pkg::device_words(hyperram128_mode)) return;
   cs_budget(rd,max_cs,max_ck,status);
   if(status) return;
-  byte_burst(rd,start_byte,burst_mode,wrap,hyperram64_pkg::latency_of(active_cr0),
-             !active_cr0[3],max_ck,recovery_ticks,high_byte_first,
-             bytes,enables,effective,chunks,completed,status);
+  planned_burst(rd,start_byte,burst_mode,wrap,hyperram64_pkg::latency_of(cr0),
+                !cr0[3],max_ck,recovery_ticks,high_byte_first,adaptive_latency,
+                boundary_words,bytes,enables,effective,chunks,last_initial_ck,
+                completed,status,hyperram128_mode);
 endtask
 
-// HyperRAM64 rows share the CR0 timing profile but each row starts a fresh CA.
+// Each row starts a fresh CA and uses the selected die configuration.
 task automatic strided_burst(input bit rd,input bit [32:0] start_byte,
     input int signed pitch,input int unsigned row_bytes,input bit linear,
     input int unsigned max_ck,recovery_ticks,input time max_cs,
@@ -756,26 +801,28 @@ task automatic strided_burst(input bit rd,input bit [32:0] start_byte,
   int unsigned rows,burst_mode,wrap,latency,rc;
   longint signed addr;
   bit variable_latency;
+  logic [15:0] cr0;
   effective.delete(); chunks.delete(); initial_cycles.delete(); row_offsets.delete();
   status=1; completed=0;
-  if(!active_cr0[15] || !bytes.size() || !row_bytes || start_byte>=33'h800000) return;
+  if(!active_cr0[15] || !bytes.size() || !row_bytes) return;
   if(bytes.size()%row_bytes || (enables.size() && (rd || enables.size()!=bytes.size()))) return;
   rows=bytes.size()/row_bytes;
   if(rows>=32'h7fffffff) return;
   if(!rd) foreach(bytes[i])
     if((!enables.size() || enables[i]) && $isunknown(bytes[i])) return;
-  burst_mode=linear?0:(active_cr0[2]?1:2);
-  wrap=hyperram64_pkg::wrap_of(active_cr0);
-  latency=hyperram64_pkg::latency_of(active_cr0);
+  latency=configured_latency_ceiling();
   variable_latency=!active_cr0[3];
   if(max_ck && max_ck<=worst_initial_and_stall_ck(rd,latency)) return;
   // Check both ends of every row before any write. Wrap windows divide capacity.
   addr=start_byte;
   for(int r=0;r<rows;r++) begin
     longint unsigned count;
-    if(addr<0 || addr>=64'sh800000) return;
+    if(addr<0 || addr>=2*64'(hyperram64_pkg::device_words(hyperram128_mode))) return;
+    cr0=active_config0(addr[32:1]);
+    burst_mode=linear?0:(cr0[2]?1:2);
+    wrap=hyperram64_pkg::wrap_of(cr0);
     count=(64'(row_bytes)+addr[0]+1)/2;
-    if(span_word(addr>>1,count-1,burst_mode,wrap)>=64'h400000) return;
+    if(span_word(addr>>1,count-1,burst_mode,wrap)>=hyperram64_pkg::device_words(hyperram128_mode)) return;
     addr+=longint'(pitch);
   end
   cs_budget(rd,max_cs,max_ck,rc);
@@ -787,13 +834,16 @@ task automatic strided_burst(input bit rd,input bit [32:0] start_byte,
     bit mask_q[$];
     bit [31:0] addresses[$];
     int unsigned sizes[$],cycles[$],done;
+    cr0=active_config0(addr[32:1]);
+    burst_mode=linear?0:(cr0[2]?1:2);
+    wrap=hyperram64_pkg::wrap_of(cr0);
     for(int j=0;j<row_bytes;j++) begin
       buf_q.push_back(bytes[completed+j]);
       if(enables.size()) mask_q.push_back(enables[completed+j]);
     end
     planned_burst(rd,addr[32:0],burst_mode,wrap,latency,variable_latency,
                   max_ck,recovery_ticks,high_byte_first,adapt,region_words,
-                  buf_q,mask_q,addresses,sizes,cycles,done,rc);
+                  buf_q,mask_q,addresses,sizes,cycles,done,rc,hyperram128_mode);
     if(rd) for(int j=0;j<done;j++) bytes[completed+j]=buf_q[j];
     completed+=done;
     foreach(addresses[j]) effective.push_back(addresses[j]);
@@ -822,6 +872,7 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
   int unsigned latency,wrap,read_cap,write_cap,rc,first_failure;
   longint unsigned offset;
   bit variable_latency,has_read,has_write;
+  logic [15:0] cr0;
   effective.delete(); chunks.delete(); initial_cycles.delete();
   span_offsets.delete(); span_completed.delete(); span_status.delete();
   status=1; completed=0;
@@ -831,8 +882,7 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
   if((span_max_ck.size() && span_max_ck.size()!=starts.size()) ||
      (span_region_words.size() && span_region_words.size()!=starts.size())) return;
   foreach(span_region_words[i]) if($isunknown(span_region_words[i])) return;
-  wrap=hyperram64_pkg::wrap_of(active_cr0);
-  latency=hyperram64_pkg::latency_of(active_cr0);
+  latency=configured_latency_ceiling();
   variable_latency=!active_cr0[3];
   foreach(reads[i]) begin
     longint unsigned minimum;
@@ -845,10 +895,12 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
   foreach(starts[i]) begin
     int unsigned mode;
     longint unsigned word_count;
-    if(!lengths[i] || starts[i]>=33'h800000 || offset+lengths[i]>bytes.size()) return;
-    mode=linear[i]?0:(active_cr0[2]?1:2);
+    if(!lengths[i] || starts[i][32:1]>=hyperram64_pkg::device_words(hyperram128_mode) || offset+lengths[i]>bytes.size()) return;
+    cr0=active_config0(starts[i][32:1]);
+    mode=linear[i]?0:(cr0[2]?1:2);
+    wrap=hyperram64_pkg::wrap_of(cr0);
     word_count=(64'(lengths[i])+starts[i][0]+1)/2;
-    if(span_word(starts[i]>>1,word_count-1,mode,wrap)>=64'h400000) return;
+    if(span_word(starts[i]>>1,word_count-1,mode,wrap)>=hyperram64_pkg::device_words(hyperram128_mode)) return;
     if(reads[i]) has_read=1;
     else begin
       has_write=1;
@@ -874,7 +926,9 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
     bit mask_q[$];
     bit [31:0] addresses[$];
     int unsigned sizes[$],cycles[$],done,mode,cap,boundary;
-    mode=linear[i]?0:(active_cr0[2]?1:2);
+    cr0=active_config0(starts[i][32:1]);
+    mode=linear[i]?0:(cr0[2]?1:2);
+    wrap=hyperram64_pkg::wrap_of(cr0);
     buf_q=bytes[offset:offset+lengths[i]-1];
     if(!reads[i] && enables.size()) mask_q=enables[offset:offset+lengths[i]-1];
     cap=reads[i]?read_cap:write_cap;
@@ -883,7 +937,7 @@ task automatic span_list(input bit [32:0] starts[$],input int unsigned lengths[$
     boundary=span_region_words.size()?span_region_words[i]:region_words;
     planned_burst(reads[i],starts[i],mode,wrap,latency,variable_latency,
                   cap,recovery_ticks,high_byte_first,adapt,boundary,
-                  buf_q,mask_q,addresses,sizes,cycles,done,rc);
+                  buf_q,mask_q,addresses,sizes,cycles,done,rc,hyperram128_mode);
     if(reads[i]) for(int j=0;j<done;j++) bytes[offset+j]=buf_q[j];
     completed+=done;
     span_completed.push_back(done);

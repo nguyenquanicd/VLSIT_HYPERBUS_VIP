@@ -15,7 +15,7 @@ class hyperbus_cfg extends uvm_object;
     monitor_windows.push_back('{low,high,readable,writable,1'b0});
     return 1;
   endfunction
-  bit monitor_hybrid,monitor_hyperram64;
+  bit monitor_hybrid,monitor_hyperram64,monitor_hyperram128;
   time monitor_max_cs=0;
   bit monitor_use_rwds;
   int unsigned monitor_read_stall_budget_ck=0;

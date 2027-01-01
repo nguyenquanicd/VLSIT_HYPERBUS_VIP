@@ -3,6 +3,21 @@ package hyperram64_pkg;
   timeunit 1ns; timeprecision 1ps;
   // Register word addresses in the existing HyperBus CA encoding.
   localparam bit [31:0] ID0=0,ID1=1,CR0='h800,CR1='h801;
+  localparam int unsigned DIE_WORDS=32'h00400000;
+  localparam bit [31:0] UPPER_DIE=32'h00400000;
+
+  function automatic int unsigned device_words(input bit stacked);
+    return stacked?2*DIE_WORDS:DIE_WORDS;
+  endfunction
+
+  function automatic bit [31:0] register_offset(input bit [31:0] addr,input bit stacked);
+    return stacked?(addr & ~UPPER_DIE):addr;
+  endfunction
+
+  function automatic bit valid_register(input bit [31:0] addr,input bit stacked);
+    return register_offset(addr,stacked) inside {ID0,ID1,CR0,CR1};
+  endfunction
+
   localparam bit [15:0] RESET_CR0=16'h8f1f,RESET_CR1=16'h0002;
   function automatic int unsigned latency_of(input logic [15:0] value);
     case(value[7:4])
@@ -21,10 +36,11 @@ package hyperram64_pkg;
       default:return 16;
     endcase
   endfunction
-  function automatic bit valid_write(input bit [31:0] addr,input logic [15:0] value);
+  function automatic bit valid_write(input bit [31:0] addr,input logic [15:0] value,
+                                     input bit stacked=0);
     if($isunknown(value)) return 0;
-    case(addr)
-      CR0:return value[11:8]==4'hf && latency_of(value)!=0;
+    case(register_offset(addr,stacked))
+      CR0:return value[11:8]==4'hf && latency_of(value)!=0 && (!stacked || (value[15] && value[3]));
       CR1:return !value[15:2];
       default:return 0;
     endcase

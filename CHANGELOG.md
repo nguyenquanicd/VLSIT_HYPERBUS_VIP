@@ -137,3 +137,7 @@ See [RWDS read pauses at HyperRAM page and row boundaries](spec/read_pauses.md).
 ## HyperBus Active Clock Stop
 
 See [HyperBus Active Clock Stop during memory transfers](spec/active_clock_stop.md). Runtime qualification remains NOT_RUN.
+
+## Stacked HyperRAM 128 Mb profile
+
+Added per-die register state, fixed-latency handling, die-boundary burst segmentation and passive checks. [Integration](spec/hyperram128.md). Runtime qualification deferred.

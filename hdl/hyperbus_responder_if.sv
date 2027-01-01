@@ -102,7 +102,7 @@ interface hyperbus_responder_if  (
   logic [15:0] mem_words[bit[31:0]],reg_words[bit[31:0]];
   logic [15:0] fill_value='1;
   import hyperram64_pkg::*;
-  bit hyperram64,deep_sleep,array_invalid;
+  bit hyperram64,hyperram128,deep_sleep,array_invalid;
   realtime nominal_refresh_ns=4000.0,next_refresh_ns,entry_ns,ready_ns;
   realtime refresh_busy_duration_ns,refresh_busy_until_ns,refresh_idle_since_ns;
   longint unsigned refresh_rows_started;
@@ -150,6 +150,13 @@ interface hyperbus_responder_if  (
     deep_sleep=0; ready_ns=0;
     reg_words[ID0]=id_word0; reg_words[ID1]=id_word1;
     update_cr0(RESET_CR0); reg_words[CR1]=RESET_CR1;
+    if(hyperram128) begin
+      reg_words[ID0]={2'b00,id_word0[13],5'd13,id_word0[7:0]};
+      reg_words[UPPER_DIE+ID0]={2'b01,id_word0[13],5'd13,id_word0[7:0]};
+      reg_words[UPPER_DIE+ID1]=id_word1;
+      reg_words[UPPER_DIE+CR0]=RESET_CR0;
+      reg_words[UPPER_DIE+CR1]=RESET_CR1;
+    end
     refresh_rows_started=0;
     restart_refresh($realtime);
   endfunction
@@ -157,18 +164,31 @@ interface hyperbus_responder_if  (
       input realtime row_refresh_busy_ns=0.0);
     if(running || refresh_period_ns<=0 || row_refresh_busy_ns<0 ||
        row_refresh_busy_ns>=refresh_period_ns) return 0;
-    hyperram64=1; mapped=1; nominal_refresh_ns=refresh_period_ns;
+    hyperram64=1; hyperram128=0; mapped=1; nominal_refresh_ns=refresh_period_ns;
     refresh_busy_duration_ns=row_refresh_busy_ns;
     reset_registers(); return 1;
   endfunction
+  function automatic bit configure_hyperram128();
+    if(running) return 0;
+    hyperram64=1; hyperram128=1; mapped=1; refresh_busy_duration_ns=0.0;
+    reset_registers(); return 1;
+  endfunction
+
   function automatic longint unsigned extended_address(input packet q,input int unsigned index);
     longint unsigned base;
+    int unsigned wrap;
+    bit use_hybrid;
     base=q.address;
     if(hyperram64 && q.meta[1]) return base;
     if(q.meta[0] || q.meta[1]) return base+index;
-    if(!wrap_words) $fatal(1,"HyperBus wrap length");
-    if(hybrid && index>=wrap_words) return base-base%wrap_words+index;
-    return base-base%wrap_words+(base%wrap_words+index)%wrap_words;
+    wrap=wrap_words; use_hybrid=hybrid;
+    if(hyperram128 && q.address[22]) begin
+      wrap=wrap_of(reg_words[UPPER_DIE+CR0]);
+      use_hybrid=!reg_words[UPPER_DIE+CR0][2];
+    end
+    if(!wrap) $fatal(1,"HyperBus wrap length");
+    if(use_hybrid && index>=wrap) return base-base%wrap+index;
+    return base-base%wrap+(base%wrap+index)%wrap;
   endfunction
   // Preserve the legacy low-word view for callers. Check extended addresses
   // before array indexing so a linear or hybrid carry cannot alias word zero.
@@ -178,7 +198,8 @@ interface hyperbus_responder_if  (
   function automatic int unsigned address_error(input packet q,input longint unsigned addr);
     if(addr>=64'h100000000) return 9;
     if(!q.meta[1]) begin
-      if(hyperram64 && addr>=64'h400000) return 5;
+      if(hyperram64 && addr>=device_words(hyperram128)) return 5;
+      if(hyperram128 && addr/DIE_WORDS!=q.address/DIE_WORDS) return 8;
       if(capacity_words && addr>=capacity_words) return 9;
       if(crosses_region(q.address,addr)) return 8;
       return hyperbus_memory_pkg::window_error(memory_windows,q.address,addr,q.write);
@@ -229,16 +250,17 @@ interface hyperbus_responder_if  (
       begin
         logic [47:0] ca;
         int cycles;
+        int unsigned access_latency;
         bit extra;
         if(rwds_schedule.size()) begin
           bit requested_extra;
           requested_extra=rwds_schedule.pop_front();
-          extra=fixed_latency || requested_extra;
+          extra=hyperram128 || fixed_latency || requested_extra;
           q.rwds_schedule_used=1;
         end else begin
-          extra=fixed_latency || r.code[0] || (refresh_interval!=0 && ++accesses%refresh_interval==0);
+          extra=hyperram128 || fixed_latency || r.code[0] || (refresh_interval!=0 && ++accesses%refresh_interval==0);
           if(hyperram64 && refresh_busy_duration_ns>0.0) extra|=q.refresh_busy_at_select;
-          else if(hyperram64 && selected_ns>=next_refresh_ns) begin
+          else if(hyperram64 && !hyperram128 && selected_ns>=next_refresh_ns) begin
             extra=1;
             next_refresh_ns=selected_ns+refresh_ns(reg_words[CR1],nominal_refresh_ns);
           end
@@ -252,8 +274,8 @@ interface hyperbus_responder_if  (
         if($isunknown(ca)) begin q.code[1]=1; wait(1'b0); end
         q.deferred_write=mapped && commit_on_cs && q.write && !ca[46];
         if(hyperram64 && (ca[15:3]!=0 ||
-            (ca[46] && (!(q.address inside {ID0,ID1,CR0,CR1}) || (q.write && !ca[45]))) ||
-            (!ca[46] && q.address>=64'h400000))) begin
+            (ca[46] && (!valid_register(q.address,hyperram128) || (q.write && !ca[45]))) ||
+            (!ca[46] && q.address>=device_words(hyperram128)))) begin
           q.rejected_address=q.address; q.code[5]=1; wait(1'b0);
         end
         if(mapped && !ca[46] && memory_windows.size()) begin
@@ -268,7 +290,8 @@ interface hyperbus_responder_if  (
           packet match;
           if(take_key({ca[46],q.address[31:0]},match)) r=match;
         end
-        cycles=(ca[46] && q.write)?0:latency*(extra?2:1)-3;
+        access_latency=(hyperram128 && q.address[22])?latency_of(reg_words[UPPER_DIE+CR0]):latency;
+        cycles=(ca[46] && q.write)?0:access_latency*(extra?2:1)-3;
         q.delay_cycles=cycles+3;
         repeat(2*cycles) @(ck);
         if(q.write) begin
@@ -372,7 +395,8 @@ interface hyperbus_responder_if  (
       q.code[1]=1;
     // A malformed multiword write must never partially reconfigure the link.
     if(hyperram64 && q.meta[1] && q.write && !q.code) begin
-      if(!valid_write(q.address,q.data[0][15:0])) q.code[5]=1;
+      if(!valid_write(q.address,q.data[0][15:0],hyperram128)) q.code[5]=1;
+      else if(hyperram128 && q.address[22]) reg_words[q.address]=q.data[0][15:0];
       else if(q.address==CR0) update_cr0(q.data[0][15:0]);
       else begin
         realtime base_ns;
