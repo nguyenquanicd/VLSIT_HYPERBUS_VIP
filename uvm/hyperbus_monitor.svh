@@ -13,9 +13,9 @@ class hyperbus_transfer extends uvm_sequence_item;
   logic extra_latency;
   logic [1:0] masks[$];
   logic [31:0] effective[$];
-  int unsigned ck_edges;
+  int unsigned ck_edges=0,active_clock_stops=0;
   bit timed_read;
-  int unsigned payload_edges,strobe_count;
+  int unsigned payload_edges=0,strobe_count=0;
   bit [7:0] late_lanes,unknown_lanes;
   string reason;
   `uvm_object_utils(hyperbus_transfer)
@@ -42,7 +42,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     linear=source.linear;
     extra_latency=source.extra_latency;
     masks=source.masks;
-    effective=source.effective; ck_edges=source.ck_edges;
+    effective=source.effective; ck_edges=source.ck_edges; active_clock_stops=source.active_clock_stops;
     reason=source.reason;
   endfunction
   virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
@@ -59,7 +59,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     if(linear!==other.linear) return 0;
     if(extra_latency!==other.extra_latency) return 0;
     if(masks!==other.masks || effective!==other.effective ||
-       ck_edges!=other.ck_edges) return 0;
+       ck_edges!=other.ck_edges || active_clock_stops!=other.active_clock_stops) return 0;
     return 1;
   endfunction
   virtual function string convert2string();
@@ -76,7 +76,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     text={text,$sformatf(" register_space=%0h",register_space)};
     text={text,$sformatf(" linear=%0h",linear)};
     text={text,$sformatf(" extra_latency=%0h",extra_latency)};
-    text={text,$sformatf(" ck_edges=%0d effective=%p",ck_edges,effective)};
+    text={text,$sformatf(" ck_edges=%0d clock_stops=%0d effective=%p",ck_edges,active_clock_stops,effective)};
     foreach(masks[i]) text={text,$sformatf(" masks[%0d]=%0h",i,masks[i])};
     text={text,$sformatf(" timed_read=%b payload_edges=%0d strobes=%0d late=%h unknown=%h",
       timed_read,payload_edges,strobe_count,late_lanes,unknown_lanes)};
@@ -98,6 +98,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("linear",linear,$bits(linear),UVM_HEX);
     recorder.record_field("extra_latency",extra_latency,$bits(extra_latency),UVM_HEX);
     recorder.record_field("ck_edges",ck_edges,32,UVM_DEC);
+    recorder.record_field("active_clock_stops",active_clock_stops,32,UVM_DEC);
     foreach(effective[i]) recorder.record_field($sformatf("effective[%0d]",i),effective[i],32,UVM_HEX);
     foreach(masks[i]) recorder.record_field($sformatf("masks[%0d]",i),masks[i],$bits(masks[i]),UVM_HEX);
     recorder.record_field("timed_read",timed_read,1,UVM_BIN);
@@ -120,8 +121,8 @@ class hyperbus_monitor extends uvm_monitor;
   uvm_analysis_port #(transfer_t) transfers,internal_ap;
   uvm_analysis_port #(int unsigned) outstanding_ap;
   bit in_reset=1;
-  int unsigned outstanding;
-  longint unsigned cycle_count;
+  int unsigned outstanding=0;
+  longint unsigned cycle_count=0;
   protected transfer_t active_items[$];
   protected uvm_phase current_phase;
   function transfer_t begin_transfer(string label);
@@ -207,6 +208,8 @@ class hyperbus_monitor extends uvm_monitor;
 
   transfer_t frame;
   logic old_ck,old_rwds;
+  bit data_ck_low;
+  realtime data_ck_fall_ns;
   function void reset_registers();
     observed_cr0=hyperram64_pkg::RESET_CR0;
     observed_cr1=hyperram64_pkg::RESET_CR1;
@@ -332,8 +335,10 @@ class hyperbus_monitor extends uvm_monitor;
     if(frame.late_lanes || frame.unknown_lanes) begin
       frame.malformed=1; frame.reason="late or unknown DQ sample";
     end
-    if(frame.payload_edges!=frame.strobe_count) begin
-      frame.malformed=1; frame.reason="RWDS and CK counts differ";
+    if(frame.payload_edges<frame.strobe_count ||
+       ((frame.payload_edges-frame.strobe_count)%2)!=0 ||
+       (frame.payload_edges-frame.strobe_count)>2*64'(frame.register_space?0:cfg.monitor_read_stall_budget_ck)) begin
+      frame.malformed=1; frame.reason="RWDS and CK counts differ beyond pause budget";
     end
     captures.delete();
   endfunction
@@ -372,7 +377,7 @@ class hyperbus_monitor extends uvm_monitor;
       return;
     end
     if(frame==null) begin
-      frame=begin_transfer("access"); edges=0; payload_bytes=0; skip=0;
+      frame=begin_transfer("access"); edges=0; payload_bytes=0; skip=0; data_ck_low=0;
       if(cfg.monitor_hyperram64 && $realtime<wake_ready) begin
         frame.malformed=1; frame.reason="wake recovery";
       end
@@ -412,7 +417,18 @@ class hyperbus_monitor extends uvm_monitor;
       return;
     end
     if(skip>0) begin if(clock_edge) skip--; return; end
-    if(clock_edge) frame.payload_edges++;
+    if(clock_edge) begin
+      frame.payload_edges++;
+      if(!frame.register_space && cfg.monitor_active_clock_stop_ns>0.0) begin
+        if(p.ck===0) begin
+          data_ck_low=1; data_ck_fall_ns=$realtime;
+        end else begin
+          if(p.ck===1 && data_ck_low && $realtime-data_ck_fall_ns>=cfg.monitor_active_clock_stop_ns)
+            frame.active_clock_stops++;
+          data_ck_low=0;
+        end
+      end
+    end
     if(frame.timed_read) return;
     valid=frame.write_en?clock_edge && p.dq_oe:strobe;
     if(!valid) return;

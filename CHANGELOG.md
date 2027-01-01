@@ -133,3 +133,7 @@ See [HyperRAM64 distributed refresh windows](spec/refresh_windows.md). Runtime q
 ## HyperRAM page-boundary read pauses
 
 See [RWDS read pauses at HyperRAM page and row boundaries](spec/read_pauses.md). Runtime qualification remains NOT_RUN.
+
+## HyperBus Active Clock Stop
+
+See [HyperBus Active Clock Stop during memory transfers](spec/active_clock_stop.md). Runtime qualification remains NOT_RUN.

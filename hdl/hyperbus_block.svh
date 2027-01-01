@@ -5,6 +5,14 @@ realtime sample_delay_ns=0.0;
 realtime lane_delay_ns[8];
 bit use_lane_delays;
 int unsigned read_stall_budget_ck=0;
+int unsigned clock_stop_after_words=0,clock_stop_ticks=0;
+
+function automatic bit configure_active_clock_stop(input int unsigned after_words,hold_ticks);
+  if(cs_n!==1 || $isunknown({after_words,hold_ticks}) || ((after_words==0)!=(hold_ticks==0))) return 0;
+  clock_stop_after_words=after_words;
+  clock_stop_ticks=hold_ticks;
+  return 1;
+endfunction
 
 function automatic longint unsigned worst_initial_and_stall_ck(input bit rd,input int unsigned latency);
   return 2*64'(latency)+(rd?read_stall_budget_ck:0);
@@ -48,9 +56,11 @@ task automatic transfer_segment(
   logic latency_sample;
   int cycles;
   int received;
-  int unsigned stall_ck;
+  int unsigned stall_ck,stop_after,stop_ticks;
   cmd={ca_hi[15:0],ca_lo};
   stall_ck=(cmd[47] && !cmd[46])?read_stall_budget_ck:0;
+  stop_after=cmd[46]?0:clock_stop_after_words;
+  stop_ticks=clock_stop_ticks;
   foreach(delays[k]) if(delays[k]<0) begin status=1; return; end
   if(ca_hi>65535 || !words.size() || latency<3 || (masks.size() && masks.size()!=words.size())) begin status=1; return; end
   cs_n=0; dq_oe=1; rwds_oe=0; tick();
@@ -75,22 +85,30 @@ task automatic transfer_segment(
   repeat(cycles*2) begin tick(); ck=!ck; tick(); end
   if(!cmd[47]) begin
     dq_oe=1; rwds_oe=!cmd[46];
-    for(int i=0;i<used;i++) for(int j=1;j>=0;j--) begin
-      dq_out=words[i][8*j+:8]; rwds_out=masks.size()?masks[i][j]:0;
-      tick(); ck=!ck; tick();
+    for(int i=0;i<used;i++) begin
+      if(stop_after && i==stop_after) repeat(stop_ticks) tick();
+      for(int j=1;j>=0;j--) begin
+        dq_out=words[i][8*j+:8]; rwds_out=masks.size()?masks[i][j]:0;
+        tick(); ck=!ck; tick();
+      end
     end
   end else begin
     // Keep CK running during RWDS pauses, bounded by the segment budget.
     // Stop on a full CK cycle once the last falling data strobe is seen.
     received=0;
     fork begin
-      bit finished,last_strobe;
+      bit finished,last_strobe,stop_done;
+      int unsigned strobed_words=0;
       fork
         begin
           repeat(64'(used)+stall_ck) begin
             if(stall_ck && last_strobe) break;
             tick();
             if(stall_ck && last_strobe) break;
+            if(!stop_done && stop_after && stop_after<used && strobed_words==stop_after) begin
+              stop_done=1;
+              repeat(stop_ticks) tick();
+            end
             ck=!ck; tick();
             tick(); ck=!ck; tick();
           end
@@ -106,7 +124,10 @@ task automatic transfer_segment(
             for(int j=1;j>=0;j--) begin
               logic [7:0] octet;
               do @(rwds_in); while(rwds_in!==j[0]);
-              if(i==used-1 && j==0) last_strobe=1;
+              if(j==0) begin
+                strobed_words++;
+                if(i==used-1) last_strobe=1;
+              end
               fork
                 begin #(delays[0]); octet[0]=dq_in[0]; end
                 begin #(delays[1]); octet[1]=dq_in[1]; end
@@ -697,7 +718,7 @@ task automatic cs_budget(input bit rd,input time max_cs,inout int unsigned max_c
     // Reserve one setup tick and all four final read sampling ticks.
     tick(); start_edge=$realtime; tick(); period_ns=$realtime-start_edge;
     if(period_ns<=0 || rst_n!==1) return;
-    cycles=$floor((real'(max_cs)/period_ns-(rd?5.0:1.0))/4.0);
+    cycles=$floor((real'(max_cs)/period_ns-(rd?5.0:1.0)-clock_stop_ticks)/4.0);
     if(cycles<=worst_initial_and_stall_ck(rd,hyperram64_pkg::latency_of(active_cr0))) return;
     if(cycles<2147483647.0 && (!max_ck || cycles<max_ck)) max_ck=int'(cycles);
   end

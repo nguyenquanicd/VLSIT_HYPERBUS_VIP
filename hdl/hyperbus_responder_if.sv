@@ -11,6 +11,7 @@ package hyperbus_responder_pkg;
     longint unsigned rejected_address;
     int unsigned committed_words;
     longint unsigned read_pause_ck=0,read_page_pause_ck=0;
+    int unsigned active_clock_stops=0;
     bit [63:0] address;
     bit [31:0] id,meta,code;
     bit write;
@@ -77,6 +78,7 @@ interface hyperbus_responder_if  (
     return rwds_schedule.size();
   endfunction
   realtime skew_ns=0.1;
+  realtime active_clock_stop_threshold_ns=0.0;
   bit mapped=0,hybrid=0;
   int unsigned wrap_words=16;
   int unsigned max_ck=0;
@@ -200,7 +202,8 @@ interface hyperbus_responder_if  (
     int unsigned edge_count;
     time selected_at;
     realtime selected_ns;
-    bit ca_done,half_word;
+    bit ca_done,half_word,data_ck_low;
+    realtime data_ck_fall_ns;
     logic [15:0] staged[bit[31:0]];
     int unsigned staged_words;
     wait(cs_n===0); selected_at=$time; selected_ns=$realtime; q=new(); edge_count=0;
@@ -347,6 +350,16 @@ interface hyperbus_responder_if  (
       end
       forever begin
         @(ck); edge_count++;
+        if(active_clock_stop_threshold_ns>0.0 && ca_done && !q.meta[1] &&
+           64'(edge_count)>2*64'(q.delay_cycles)) begin
+          if(ck===0) begin
+            data_ck_low=1; data_ck_fall_ns=$realtime;
+          end else begin
+            if(ck===1 && data_ck_low && $realtime-data_ck_fall_ns>=active_clock_stop_threshold_ns)
+              q.active_clock_stops++;
+            data_ck_low=0;
+          end
+        end
         if(max_ck && 64'(edge_count)>2*64'(max_ck)) q.code[2]=1;
       end
       @(posedge cs_n);
