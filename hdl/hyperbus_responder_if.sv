@@ -122,6 +122,9 @@ interface hyperbus_responder_if  (
   bit hyperflash_ecc_corrected,hyperflash_ecc_double,hyperflash_ecc_trapped;
   bit [31:0] hyperflash_ecc_trap_address;
   bit [15:0] hyperflash_ecc_counter;
+  interrupt_access_t hyperflash_irq_access=IRQ_NONE;
+  bit [15:0] hyperflash_icr='1,hyperflash_isr='1;
+  wire hyperflash_int_n;
   logic [15:0] hyperflash_vcr=ECC_VCR_RESET;
   bit hyperflash_program_ecc_rejected;
   bit hyperflash_dyb[bit [31:0]],hyperflash_ppb[bit [31:0]];
@@ -143,6 +146,20 @@ interface hyperbus_responder_if  (
   bit [31:0] hyperflash_erase_base;
   logic [15:0] hyperflash_status_errors=0;
   logic [15:0] hyperflash_program_data[$];
+
+  assign hyperflash_int_n=(hyperflash && rst_n===1 && !hyperflash_icr[15] &&
+                          (|(IRQ_EVENT_MASK & ~hyperflash_icr & ~hyperflash_isr))) ? 1'b0 : 1'bz;
+
+  function automatic void hyperflash_latch_interrupt(input bit [15:0] source_mask);
+    if(!hyperflash_icr[15])
+      hyperflash_isr&=~(IRQ_EVENT_MASK & source_mask & ~hyperflash_icr);
+  endfunction
+
+  function automatic void reset_hyperflash_interrupts(input bit power_on);
+    hyperflash_icr='1;
+    hyperflash_isr=power_on ? ~ISR_POR : 16'hffff;
+    hyperflash_irq_access=IRQ_NONE;
+  endfunction
 
   function automatic bit configure_hyperflash(input longint unsigned words,
       input int unsigned sector_words,const ref logic [15:0] id_cfi_image[$]);
@@ -166,6 +183,7 @@ interface hyperbus_responder_if  (
     hyperflash_ppb_locked=0;
     hyperflash_ecc_units.delete();
     reset_hyperflash_ecc();
+    reset_hyperflash_interrupts(1);
     return 1;
   endfunction
 
@@ -207,6 +225,7 @@ interface hyperbus_responder_if  (
     if(unit_data.disabled || !count || (count==2 && !hyperflash_ecc_detect_double)) return;
     hyperflash_ecc_corrected|=count==1;
     hyperflash_ecc_double|=count==2;
+    hyperflash_latch_interrupt(count==2 ? IRQ_ECC_DOUBLE : IRQ_ECC_SINGLE);
     if(!hyperflash_ecc_trapped && (count==2 ||
        (hyperflash_ecc_has_counter() && hyperflash_ecc_trap_single))) begin
       hyperflash_ecc_trap_address=base;
@@ -283,7 +302,14 @@ interface hyperbus_responder_if  (
     hyperflash_blank_op.phase=OP_RUNNING;
   endfunction
 
+  function automatic bit hyperflash_busy();
+    return operation_busy(hyperflash_program_op) || operation_busy(hyperflash_erase_op) ||
+           operation_busy(hyperflash_ppb_op) || operation_busy(hyperflash_blank_op);
+  endfunction
+
   function automatic void advance_hyperflash_operations();
+    bit was_busy;
+    was_busy=hyperflash_busy();
     if(advance_operation(hyperflash_blank_op,$realtime) && hyperflash_blank_non_erased) begin
       hyperflash_status_errors|=SR_ERASE_FAIL;
       hyperflash_embedded_error=1;
@@ -332,6 +358,7 @@ interface hyperbus_responder_if  (
       else if(hyperflash_ppb_action==PROTECTION_SET) hyperflash_ppb[hyperflash_ppb_sector]=1;
       else hyperflash_ppb.delete();
     end
+    if(was_busy && !hyperflash_busy()) hyperflash_latch_interrupt(IRQ_READY);
   endfunction
 
   always @(posedge clk) if(rst_n===1 && hyperflash) advance_hyperflash_operations();
@@ -340,6 +367,7 @@ interface hyperbus_responder_if  (
     flash_action_t action;
     protection_action_t protection_action;
     ecc_action_t ecc_action;
+    interrupt_access_t irq_access;
     bit [31:0] sector;
     if(operation_busy(hyperflash_blank_op) || hyperflash_embedded_error) begin
       if(q.code || q.count!=1) return;
@@ -371,6 +399,7 @@ interface hyperbus_responder_if  (
         return;
       end
     end else if(q.code) begin
+      hyperflash_irq_access=IRQ_NONE;
       hyperflash_protection.step=PROTECTION_IDLE;
       hyperflash_protection.combined_read=0;
       hyperflash_ecc.register_read=0;
@@ -379,6 +408,37 @@ interface hyperbus_responder_if  (
     end else begin
       if(hyperflash_erase_op.phase!=OP_SUSPENDED) begin
         if(hyperflash_protection.space==PROTECTION_ARRAY) begin
+          irq_access=hyperflash_irq_access;
+          if(irq_access!=IRQ_NONE) begin
+            hyperflash_irq_access=IRQ_NONE;
+            if(q.count!=1) q.code[5]=1;
+            else case(irq_access)
+              IRQ_LOAD_ICR: begin
+                if($isunknown(q.data[0][15:0] & ICR_WRITABLE)) q.code[5]=1;
+                else begin
+                  hyperflash_icr=q.data[0][15:0] | ~ICR_WRITABLE;
+                  if(hyperflash_icr[15]) hyperflash_isr='1;
+                  else hyperflash_isr|=hyperflash_icr & IRQ_EVENT_MASK;
+                end
+              end
+              IRQ_CLEAR_ISR: begin
+                if($isunknown(q.data[0][15:0] & ISR_WRITABLE)) q.code[5]=1;
+                else hyperflash_isr|=q.data[0][15:0] & ISR_WRITABLE;
+              end
+              default: begin
+                if(q.data[0][7:0]!==8'hf0 && q.data[0][7:0]!==8'hff) q.code[5]=1;
+              end
+            endcase
+            return;
+          end
+          if(hyperflash_ecc.space==ECC_ARRAY) begin
+            hyperflash_irq_access=decode_interrupt_entry(hyperflash_id,hyperflash_program_cfg,
+                                                        q.address[31:0],q.data);
+            if(hyperflash_irq_access!=IRQ_NONE) begin
+              hyperflash_status_pending=0;
+              return;
+            end
+          end
           ecc_action=decode_ecc_command(hyperflash_ecc,hyperflash_id,hyperflash_program_cfg,
                                         q.address[31:0],q.data);
           if(ecc_action!=ECC_OTHER) begin
@@ -872,17 +932,20 @@ interface hyperbus_responder_if  (
           end
         end else begin
           bit status_read,embedded_busy,program_suspended,erase_suspended,ecc_vcr_read;
+          interrupt_access_t irq_read;
           bit ecc_seen[bit [31:0]];
           logic [15:0] status_word;
           status_read=0; embedded_busy=0; program_suspended=0; erase_suspended=0; ecc_vcr_read=0;
+          irq_read=IRQ_NONE;
           if(hyperflash) begin
             advance_hyperflash_operations();
             status_read=hyperflash_status_pending;
             hyperflash_status_pending=0;
             ecc_vcr_read=hyperflash_ecc.space==ECC_VCR_READ;
             if(ecc_vcr_read) hyperflash_ecc='0;
-            embedded_busy=operation_busy(hyperflash_program_op) || operation_busy(hyperflash_erase_op) ||
-                          operation_busy(hyperflash_ppb_op) || operation_busy(hyperflash_blank_op);
+            irq_read=hyperflash_irq_access;
+            hyperflash_irq_access=IRQ_NONE;
+            embedded_busy=hyperflash_busy();
             program_suspended=(hyperflash_program_op.phase==OP_SUSPENDED);
             erase_suspended=(hyperflash_erase_op.phase==OP_SUSPENDED);
             status_word=embedded_busy?16'h0000:(SR_READY | hyperflash_status_errors |
@@ -926,6 +989,13 @@ interface hyperbus_responder_if  (
             if(status_read) word_value=q.data.size() ? 'x : status_word;
             else if(embedded_busy ||
                     (hyperflash && (hyperflash_program_cfg.aborted || hyperflash_embedded_error))) word_value='x;
+            else if(irq_read!=IRQ_NONE) begin
+              case(irq_read)
+                IRQ_READ_ICR: word_value=q.data.size() ? 'x : hyperflash_icr;
+                IRQ_READ_ISR: word_value=q.data.size() ? 'x : hyperflash_isr;
+                default: word_value='x;
+              endcase
+            end
             else if(ecc_vcr_read) word_value=q.data.size() ? 'x : hyperflash_vcr;
             else if(hyperflash && hyperflash_ecc.space==ECC_STATUS) begin
               word_value='x;
@@ -1067,6 +1137,7 @@ interface hyperbus_responder_if  (
         hyperflash_dyb.delete();
         hyperflash_ppb_locked=0;
         reset_hyperflash_ecc();
+        reset_hyperflash_interrupts(0);
         hyperflash_status_pending=0;
       end
       if(hyperram64) begin

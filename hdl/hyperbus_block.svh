@@ -201,6 +201,36 @@ task automatic hyperflash_read_status(input int unsigned read_latency,
   hyperflash_read_word(0,read_latency,flash_status,status);
 endtask
 
+task automatic hyperflash_interrupt_access(input hyperflash_pkg::interrupt_access_t access_kind,
+    input logic [15:0] value,input int unsigned read_latency,polls,
+    output logic [15:0] result,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] command,defined_bits,ready_status;
+  bit reading;
+  status=1; result='x;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({read_latency,polls}) ||
+     read_latency<3 || !polls) return;
+  reading=access_kind inside {IRQ_READ_ICR,IRQ_READ_ISR};
+  case(access_kind)
+    IRQ_READ_ICR: begin command=16'h00c4; defined_bits=ICR_WRITABLE; end
+    IRQ_READ_ISR: begin command=16'h00c5; defined_bits=ISR_WRITABLE; end
+    IRQ_LOAD_ICR: begin command=16'h0036; defined_bits=ICR_WRITABLE; end
+    IRQ_CLEAR_ISR: begin command=16'h0037; defined_bits=ISR_WRITABLE; end
+    default: return;
+  endcase
+  if(!reading && $isunknown(value & defined_bits)) return;
+  hyperflash_wait_ready(read_latency,polls,ready_status,status); if(status) return;
+  if($isunknown(ready_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND))) begin status=4; return; end
+  if(ready_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND)) begin status=6; return; end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,command,status); if(status) return;
+  if(reading) begin
+    hyperflash_read_word(0,read_latency,result,status);
+    if(!status && $isunknown(result & defined_bits)) status=4;
+  end else hyperflash_command(0,value | ~defined_bits,status);
+endtask
+
 task automatic hyperflash_read_ecc(input logic [31:0] address,input int unsigned read_latency,polls,
     input bit read_counter,clear_counter,output logic [15:0] ecc_status,error_count,
     output logic [31:0] trap_address,output int unsigned status);

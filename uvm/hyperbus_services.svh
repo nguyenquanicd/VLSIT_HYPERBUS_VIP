@@ -154,6 +154,25 @@ class hyperbus_hyperflash_ecc_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_ecc_cmd) hyperbus_hyperflash_ecc_seq;
 
+class hyperbus_hyperflash_interrupt_cmd extends hyperbus_service_item;
+  typedef hyperflash_pkg::interrupt_access_t access_t;
+  access_t p_access=hyperflash_pkg::IRQ_READ_ISR;
+  logic [15:0] p_value=16'hffff,p_result;
+  int unsigned p_read_latency=16,p_polls=1024;
+  `uvm_object_utils_begin(hyperbus_hyperflash_interrupt_cmd)
+    `uvm_field_enum(access_t,p_access,UVM_DEFAULT)
+    `uvm_field_int(p_value,UVM_DEFAULT)
+    `uvm_field_int(p_result,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_interrupt_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_interrupt_access(p_access,p_value,p_read_latency,p_polls,p_result,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_interrupt_cmd) hyperbus_hyperflash_interrupt_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;

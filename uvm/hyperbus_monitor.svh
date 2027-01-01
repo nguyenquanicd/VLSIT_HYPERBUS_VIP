@@ -19,6 +19,7 @@ class hyperbus_transfer extends uvm_sequence_item;
   bit hyperflash_blank_check;
   hyperflash_pkg::ecc_space_t hyperflash_ecc_space;
   bit hyperflash_ecc_register_read;
+  hyperflash_pkg::interrupt_access_t hyperflash_interrupt_access;
   hyperflash_pkg::protection_space_t hyperflash_protection_space;
   bit hyperflash_combined_protection_read;
   bit [31:0] hyperflash_sector_base;
@@ -44,6 +45,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     hyperflash_blank_check=source.hyperflash_blank_check;
     hyperflash_ecc_space=source.hyperflash_ecc_space;
     hyperflash_ecc_register_read=source.hyperflash_ecc_register_read;
+    hyperflash_interrupt_access=source.hyperflash_interrupt_access;
     hyperflash_protection_space=source.hyperflash_protection_space;
     hyperflash_combined_protection_read=source.hyperflash_combined_protection_read;
     strobe_count=source.strobe_count;
@@ -77,6 +79,7 @@ class hyperbus_transfer extends uvm_sequence_item;
        hyperflash_blank_check!=other.hyperflash_blank_check ||
        hyperflash_ecc_space!=other.hyperflash_ecc_space ||
        hyperflash_ecc_register_read!=other.hyperflash_ecc_register_read ||
+       hyperflash_interrupt_access!=other.hyperflash_interrupt_access ||
        hyperflash_protection_space!=other.hyperflash_protection_space ||
        hyperflash_combined_protection_read!=other.hyperflash_combined_protection_read) return 0;
     if(masks!==other.masks || effective!==other.effective ||
@@ -124,6 +127,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("hyperflash_blank_check",hyperflash_blank_check,1,UVM_BIN);
     recorder.record_field("hyperflash_ecc_space",hyperflash_ecc_space,2,UVM_DEC);
     recorder.record_field("hyperflash_ecc_register_read",hyperflash_ecc_register_read,1,UVM_BIN);
+    recorder.record_field("hyperflash_interrupt_access",hyperflash_interrupt_access,3,UVM_DEC);
     recorder.record_field("hyperflash_protection_space",hyperflash_protection_space,2,UVM_DEC);
     recorder.record_field("hyperflash_combined_protection_read",hyperflash_combined_protection_read,1,UVM_BIN);
     recorder.record_field("ck_edges",ck_edges,32,UVM_DEC);
@@ -246,6 +250,7 @@ class hyperbus_monitor extends uvm_monitor;
   hyperflash_pkg::program_state_t observed_hyperflash_program;
   hyperflash_pkg::protection_state_t observed_hyperflash_protection;
   hyperflash_pkg::ecc_state_t observed_hyperflash_ecc;
+  hyperflash_pkg::interrupt_access_t observed_hyperflash_interrupt;
   bit observed_hyperflash_status_pending;
   bit data_ck_low;
   realtime data_ck_fall_ns;
@@ -344,6 +349,7 @@ class hyperbus_monitor extends uvm_monitor;
     observed_hyperflash_program='0;
     observed_hyperflash_protection='0;
     observed_hyperflash_ecc='0;
+    observed_hyperflash_interrupt=hyperflash_pkg::IRQ_NONE;
     observed_hyperflash_status_pending=0;
   endfunction
 
@@ -412,6 +418,35 @@ class hyperbus_monitor extends uvm_monitor;
     end
     captures.delete();
   endfunction
+  function bit observe_hyperflash_interrupt_write();
+    import hyperflash_pkg::*;
+    interrupt_access_t pending_access;
+    logic [15:0] value;
+    if(observed_hyperflash_interrupt==IRQ_NONE) begin
+      if(observed_hyperflash_protection.space!=PROTECTION_ARRAY || observed_hyperflash_ecc.space!=ECC_ARRAY)
+        return 0;
+      observed_hyperflash_interrupt=decode_interrupt_entry(observed_hyperflash_id,observed_hyperflash_program,
+                                                           frame.address,frame.words);
+      if(observed_hyperflash_interrupt==IRQ_NONE) return 0;
+      frame.hyperflash_interrupt_access=observed_hyperflash_interrupt;
+      return 1;
+    end
+    pending_access=observed_hyperflash_interrupt;
+    observed_hyperflash_interrupt=IRQ_NONE;
+    frame.hyperflash_interrupt_access=pending_access;
+    if(frame.words.size()!=1) frame.malformed=1;
+    else begin
+      value=frame.words[0][15:0];
+      case(pending_access)
+        IRQ_LOAD_ICR: frame.malformed=$isunknown(value & ICR_WRITABLE);
+        IRQ_CLEAR_ISR: frame.malformed=$isunknown(value & ISR_WRITABLE);
+        default: frame.malformed=value[7:0]!==8'hf0 && value[7:0]!==8'hff;
+      endcase
+    end
+    if(frame.malformed) frame.reason="Invalid HyperFlash interrupt register write";
+    return 1;
+  endfunction
+
   function void decode_step(hyperbus_sample p);
 
     bit clock_edge,strobe,valid;
@@ -461,8 +496,11 @@ class hyperbus_monitor extends uvm_monitor;
               observed_hyperflash_protection.step=hyperflash_pkg::PROTECTION_IDLE;
               observed_hyperflash_protection.combined_read=0;
               observed_hyperflash_ecc.register_read=0;
+              observed_hyperflash_interrupt=hyperflash_pkg::IRQ_NONE;
               if(observed_hyperflash_ecc.space inside {hyperflash_pkg::ECC_VCR_LOAD,hyperflash_pkg::ECC_VCR_READ})
                 observed_hyperflash_ecc='0;
+            end else if(observe_hyperflash_interrupt_write()) begin
+              observed_hyperflash_status_pending=0;
             end else begin
               ecc_action=hyperflash_pkg::ECC_OTHER;
               if(observed_hyperflash_protection.space==hyperflash_pkg::PROTECTION_ARRAY)
@@ -501,6 +539,9 @@ class hyperbus_monitor extends uvm_monitor;
               end
               default: ;
             endcase
+          end else if(!frame.register_space && observed_hyperflash_interrupt!=hyperflash_pkg::IRQ_NONE) begin
+            frame.hyperflash_interrupt_access=observed_hyperflash_interrupt;
+            observed_hyperflash_interrupt=hyperflash_pkg::IRQ_NONE;
           end else if(!frame.register_space && observed_hyperflash_status_pending) begin
             frame.hyperflash_status_read=1;
             observed_hyperflash_status_pending=0;

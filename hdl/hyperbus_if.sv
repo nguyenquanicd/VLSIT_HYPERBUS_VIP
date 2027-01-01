@@ -148,6 +148,8 @@ package hyperflash_pkg;
     bit [127:0] data_mask;
     bit [7:0] syndrome_mask;
   } ecc_fault_t;
+  typedef enum bit [2:0] {IRQ_NONE, IRQ_READ_ICR, IRQ_READ_ISR, IRQ_LOAD_ICR,
+                          IRQ_CLEAR_ISR} interrupt_access_t;
 
   localparam bit [31:0] UNLOCK_FIRST=32'h555, UNLOCK_SECOND=32'h2aa;
   localparam int unsigned WRITE_BUFFER_WORDS=256;
@@ -155,6 +157,30 @@ package hyperflash_pkg;
   localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
   localparam bit [15:0] SR_PROTECTION_FAIL=16'h0002;
   localparam logic [15:0] ECC_VCR_RESET=16'h8ebb, ECC_VCR_STALL_DISABLE=16'h0004;
+  localparam bit [15:0] ICR_OUTPUT_MASK=16'h8000, IRQ_READY=16'h0010,
+                        IRQ_ECC_DOUBLE=16'h0002, IRQ_ECC_SINGLE=16'h0001,
+                        ISR_POR=16'h0004;
+  localparam bit [15:0] IRQ_EVENT_MASK=IRQ_READY | IRQ_ECC_DOUBLE | IRQ_ECC_SINGLE;
+  localparam bit [15:0] ICR_WRITABLE=ICR_OUTPUT_MASK | IRQ_EVENT_MASK;
+  localparam bit [15:0] ISR_WRITABLE=IRQ_EVENT_MASK | ISR_POR;
+
+  function automatic interrupt_access_t decode_interrupt_entry(ref id_cfi_state_t id,
+      input program_state_t program_cfg,input bit [31:0] address,
+      const ref logic [31:0] words[$]);
+    interrupt_access_t access_kind;
+    if(id.active || id.unlock_step!=2 || program_cfg.phase!=PROGRAM_IDLE ||
+       program_cfg.aborted || program_cfg.erase_step || words.size()!=1 ||
+       address[10:0]!=UNLOCK_FIRST[10:0]) return IRQ_NONE;
+    case(words[0][7:0])
+      8'hc4: access_kind=IRQ_READ_ICR;
+      8'hc5: access_kind=IRQ_READ_ISR;
+      8'h36: access_kind=IRQ_LOAD_ICR;
+      8'h37: access_kind=IRQ_CLEAR_ISR;
+      default: return IRQ_NONE;
+    endcase
+    id.unlock_step=0;
+    return access_kind;
+  endfunction
 
   function automatic ecc_action_t decode_ecc_command(ref ecc_state_t ecc,ref id_cfi_state_t id,
       input program_state_t program_cfg,input bit [31:0] address,const ref logic [31:0] words[$]);
