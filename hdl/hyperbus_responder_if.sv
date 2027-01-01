@@ -8,6 +8,8 @@ package hyperbus_responder_pkg;
     bit deferred_write,rolled_back;
     bit rwds_initial_extra,rwds_schedule_used,refresh_busy_at_select;
     int unsigned refresh_row;
+    bit [1:0] refresh_busy_by_die;
+    int unsigned refresh_row_by_die[2]='{default:0};
     longint unsigned rejected_address;
     int unsigned committed_words;
     longint unsigned read_pause_ck=0,read_page_pause_ck=0;
@@ -108,6 +110,10 @@ interface hyperbus_responder_if  (
   longint unsigned refresh_rows_started;
   localparam int unsigned HYPERRAM64_ROWS=8192, PASR_PART_WORDS=DIE_WORDS/8;
   int unsigned refresh_cursor,refresh_active_row;
+  realtime upper_nominal_refresh_ns=4000.0,upper_refresh_busy_duration_ns,upper_refresh_offset_ns;
+  realtime upper_next_refresh_ns,upper_refresh_busy_until_ns;
+  longint unsigned upper_refresh_rows_started;
+  int unsigned upper_refresh_cursor,upper_refresh_active_row;
   realtime pasr_retention_ns=64000000.0;
   bit [7:0] pasr_excluded='0,pasr_fill_expired='0;
   realtime pasr_excluded_since[8],pasr_last_write[bit [31:0]];
@@ -170,33 +176,47 @@ interface hyperbus_responder_if  (
     next_refresh_ns=from_ns+refresh_ns(reg_words[CR1],nominal_refresh_ns);
     refresh_idle_since_ns=from_ns;
     refresh_busy_until_ns=from_ns;
+    upper_refresh_cursor=0; upper_refresh_active_row=0;
+    upper_refresh_busy_until_ns=from_ns;
+    if(hyperram128)
+      upper_next_refresh_ns=from_ns+upper_refresh_offset_ns+
+                            refresh_ns(reg_words[UPPER_DIE+CR1],upper_nominal_refresh_ns);
   endfunction
 
   // Account for refreshes since the last CS release without running a timer process.
   // An operation due while the array was selected starts in the next idle interval.
-  function automatic bit refresh_at_select(input realtime selected_ns,output int unsigned row);
+  function automatic bit advance_refresh(input realtime selected_ns,
+      input logic [15:0] cr1,input realtime nominal_ns,busy_duration_ns,
+      ref realtime next_ns,busy_until_ns,
+      ref int unsigned cursor,active_row,ref longint unsigned rows_started,
+      output int unsigned row);
     realtime first_ns,period_ns,last_ns;
     longint unsigned starts;
     int unsigned row_count;
-    row_count=pasr_size(reg_words[CR1][4:2],HYPERRAM64_ROWS);
+    row_count=pasr_size(cr1[4:2],HYPERRAM64_ROWS);
     if(row_count && selected_ns>refresh_idle_since_ns) begin
-      first_ns=next_refresh_ns>refresh_idle_since_ns?next_refresh_ns:refresh_idle_since_ns;
+      first_ns=next_ns>refresh_idle_since_ns?next_ns:refresh_idle_since_ns;
       if(first_ns<=selected_ns) begin
-        period_ns=refresh_ns(reg_words[CR1],nominal_refresh_ns);
+        period_ns=refresh_ns(cr1,nominal_ns);
         starts=1+longint'($floor((selected_ns-first_ns)/period_ns));
         last_ns=first_ns+(starts-1)*period_ns;
-        refresh_rows_started+=starts;
-        refresh_active_row=pasr_first(reg_words[CR1][4:2],HYPERRAM64_ROWS)+
-                           (refresh_cursor+starts-1)%row_count;
-        refresh_cursor=(refresh_cursor+starts)%row_count;
-        refresh_busy_until_ns=last_ns+refresh_busy_duration_ns;
-        next_refresh_ns=last_ns+period_ns;
+        rows_started+=starts;
+        active_row=pasr_first(cr1[4:2],HYPERRAM64_ROWS)+(cursor+starts-1)%row_count;
+        cursor=(cursor+starts)%row_count;
+        busy_until_ns=last_ns+busy_duration_ns;
+        next_ns=last_ns+period_ns;
       end
     end
     row=0;
-    if(selected_ns>=refresh_busy_until_ns) return 0;
-    row=refresh_active_row;
+    if(selected_ns>=busy_until_ns) return 0;
+    row=active_row;
     return 1;
+  endfunction
+
+  function automatic bit refresh_at_select(input realtime selected_ns,output int unsigned row);
+    return advance_refresh(selected_ns,reg_words[CR1],nominal_refresh_ns,refresh_busy_duration_ns,
+                           next_refresh_ns,refresh_busy_until_ns,
+                           refresh_cursor,refresh_active_row,refresh_rows_started,row);
   endfunction
 
   function automatic void reset_registers();
@@ -212,6 +232,7 @@ interface hyperbus_responder_if  (
       reg_words[UPPER_DIE+CR1]=RESET_CR1;
     end
     refresh_rows_started=0;
+    upper_refresh_rows_started=0;
     restart_refresh($realtime);
   endfunction
   function automatic bit configure_hyperram64(input realtime refresh_period_ns=4000.0,
@@ -222,9 +243,16 @@ interface hyperbus_responder_if  (
     refresh_busy_duration_ns=row_refresh_busy_ns; pasr_retention_ns=retention_ns;
     reset_registers(); return 1;
   endfunction
-  function automatic bit configure_hyperram128();
-    if(running) return 0;
-    hyperram64=1; hyperram128=1; mapped=1; refresh_busy_duration_ns=0.0;
+  function automatic bit configure_hyperram128(input realtime lower_period_ns=4000.0,
+      input realtime lower_busy_ns=0.0,input realtime upper_period_ns=4000.0,
+      input realtime upper_busy_ns=0.0,input realtime upper_offset_ns=0.0);
+    if(running || lower_period_ns<=0 || upper_period_ns<=0 ||
+       lower_busy_ns<0 || lower_busy_ns>=lower_period_ns ||
+       upper_busy_ns<0 || upper_busy_ns>=upper_period_ns || upper_offset_ns<0) return 0;
+    hyperram64=1; hyperram128=1; mapped=1;
+    nominal_refresh_ns=lower_period_ns; refresh_busy_duration_ns=lower_busy_ns;
+    upper_nominal_refresh_ns=upper_period_ns;
+    upper_refresh_busy_duration_ns=upper_busy_ns; upper_refresh_offset_ns=upper_offset_ns;
     reset_registers(); return 1;
   endfunction
 
@@ -302,7 +330,16 @@ interface hyperbus_responder_if  (
     end
     if(hyperram64 && !hyperram128) expire_pasr(selected_ns);
     if(hyperram64 && refresh_busy_duration_ns>0.0)
-      q.refresh_busy_at_select=refresh_at_select(selected_ns,q.refresh_row);
+      q.refresh_busy_by_die[0]=refresh_at_select(selected_ns,q.refresh_row_by_die[0]);
+    if(hyperram128 && upper_refresh_busy_duration_ns>0.0)
+      q.refresh_busy_by_die[1]=advance_refresh(selected_ns,reg_words[UPPER_DIE+CR1],
+        upper_nominal_refresh_ns,upper_refresh_busy_duration_ns,
+        upper_next_refresh_ns,upper_refresh_busy_until_ns,upper_refresh_cursor,
+        upper_refresh_active_row,upper_refresh_rows_started,q.refresh_row_by_die[1]);
+    if(!hyperram128) begin
+      q.refresh_busy_at_select=q.refresh_busy_by_die[0];
+      q.refresh_row=q.refresh_row_by_die[0];
+    end
     if(!(wrap_words inside {8,16,32,64}) || latency<3 || skew_ns<0)
       $fatal(1,"HyperBus timing or wrap length");
     if(mapped) begin
@@ -341,6 +378,10 @@ interface hyperbus_responder_if  (
             (ca[46] && (!valid_register(q.address,hyperram128) || (q.write && !ca[45]))) ||
             (!ca[46] && q.address>=device_words(hyperram128)))) begin
           q.rejected_address=q.address; q.code[5]=1; wait(1'b0);
+        end
+        if(hyperram128) begin
+          q.refresh_busy_at_select=q.refresh_busy_by_die[q.address[22]];
+          q.refresh_row=q.refresh_row_by_die[q.address[22]];
         end
         if(mapped && !ca[46] && memory_windows.size()) begin
           int window_index;
@@ -460,7 +501,15 @@ interface hyperbus_responder_if  (
     // A malformed multiword write must never partially reconfigure the link.
     if(hyperram64 && q.meta[1] && q.write && !q.code) begin
       if(!valid_write(q.address,q.data[0][15:0],hyperram128)) q.code[5]=1;
-      else if(hyperram128 && q.address[22]) reg_words[q.address]=q.data[0][15:0];
+      else if(hyperram128 && q.address[22]) begin
+        reg_words[q.address]=q.data[0][15:0];
+        if(q.address==UPPER_DIE+CR1) begin
+          realtime base_ns;
+          base_ns=upper_refresh_busy_until_ns>$realtime?upper_refresh_busy_until_ns:$realtime;
+          upper_next_refresh_ns=base_ns+
+                                refresh_ns(reg_words[UPPER_DIE+CR1],upper_nominal_refresh_ns);
+        end
+      end
       else if(q.address==CR0) update_cr0(q.data[0][15:0]);
       else begin
         realtime base_ns;
@@ -491,7 +540,8 @@ interface hyperbus_responder_if  (
     idle();
     forever begin
       wait(rst_n===1);
-      if(hyperram64 && refresh_busy_duration_ns>0.0)
+      if(hyperram64 && (refresh_busy_duration_ns>0.0 ||
+                       (hyperram128 && upper_refresh_busy_duration_ns>0.0)))
         restart_refresh(ready_ns>$realtime?ready_ns:$realtime);
       fork
         begin forever respond(); end
