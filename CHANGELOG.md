@@ -125,3 +125,7 @@ See [HyperBus memory windows and burst splitting](spec/memory_windows.md). Runti
 ## HyperRAM row-boundary read pauses
 
 See [RWDS read pauses at HyperRAM row boundaries](spec/read_pauses.md). Runtime qualification remains NOT_RUN.
+
+## HyperRAM64 distributed refresh windows
+
+See [HyperRAM64 distributed refresh windows](spec/refresh_windows.md). Runtime qualification remains NOT_RUN.

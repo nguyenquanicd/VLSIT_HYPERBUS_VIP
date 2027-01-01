@@ -6,7 +6,8 @@ package hyperbus_responder_pkg;
     int unsigned epoch;
     bit needs_reply;
     bit deferred_write,rolled_back;
-    bit rwds_initial_extra,rwds_schedule_used;
+    bit rwds_initial_extra,rwds_schedule_used,refresh_busy_at_select;
+    int unsigned refresh_row;
     longint unsigned rejected_address;
     int unsigned committed_words;
     longint unsigned read_pause_ck;
@@ -100,6 +101,9 @@ interface hyperbus_responder_if  (
   import hyperram64_pkg::*;
   bit hyperram64,deep_sleep,array_invalid;
   realtime nominal_refresh_ns=4000.0,next_refresh_ns,entry_ns,ready_ns;
+  realtime refresh_busy_duration_ns,refresh_busy_until_ns,refresh_idle_since_ns;
+  longint unsigned refresh_rows_started;
+  localparam int unsigned HYPERRAM64_ROWS=8192;
   logic [15:0] id_word0=16'h0c81,id_word1=0;
 
   function automatic void update_cr0(logic [15:0] value);
@@ -111,15 +115,47 @@ interface hyperbus_responder_if  (
       mem_words.delete(); array_invalid=1;
     end
   endfunction
+  function automatic void restart_refresh(input realtime from_ns);
+    next_refresh_ns=from_ns+refresh_ns(reg_words[CR1],nominal_refresh_ns);
+    refresh_idle_since_ns=from_ns;
+    refresh_busy_until_ns=from_ns;
+  endfunction
+
+  // Account for refreshes since the last CS release without running a timer process.
+  // An operation due while the array was selected starts in the next idle interval.
+  function automatic bit refresh_at_select(input realtime selected_ns,output int unsigned row);
+    realtime first_ns,period_ns,last_ns;
+    longint unsigned starts;
+    row=0;
+    if(selected_ns>refresh_idle_since_ns) begin
+      first_ns=next_refresh_ns>refresh_idle_since_ns?next_refresh_ns:refresh_idle_since_ns;
+      if(first_ns<=selected_ns) begin
+        period_ns=refresh_ns(reg_words[CR1],nominal_refresh_ns);
+        starts=1+longint'($floor((selected_ns-first_ns)/period_ns));
+        last_ns=first_ns+(starts-1)*period_ns;
+        refresh_rows_started+=starts;
+        refresh_busy_until_ns=last_ns+refresh_busy_duration_ns;
+        next_refresh_ns=last_ns+period_ns;
+      end
+    end
+    if(selected_ns>=refresh_busy_until_ns) return 0;
+    row=int'((refresh_rows_started-1)%HYPERRAM64_ROWS);
+    return 1;
+  endfunction
+
   function automatic void reset_registers();
     deep_sleep=0; ready_ns=0;
     reg_words[ID0]=id_word0; reg_words[ID1]=id_word1;
     update_cr0(RESET_CR0); reg_words[CR1]=RESET_CR1;
-    next_refresh_ns=$realtime+nominal_refresh_ns;
+    refresh_rows_started=0;
+    restart_refresh($realtime);
   endfunction
-  function automatic bit configure_hyperram64(input realtime refresh_period_ns=4000.0);
-    if(running || refresh_period_ns<=0) return 0;
+  function automatic bit configure_hyperram64(input realtime refresh_period_ns=4000.0,
+      input realtime row_refresh_busy_ns=0.0);
+    if(running || refresh_period_ns<=0 || row_refresh_busy_ns<0 ||
+       row_refresh_busy_ns>=refresh_period_ns) return 0;
     hyperram64=1; mapped=1; nominal_refresh_ns=refresh_period_ns;
+    refresh_busy_duration_ns=row_refresh_busy_ns;
     reset_registers(); return 1;
   endfunction
   function automatic longint unsigned extended_address(input packet q,input int unsigned index);
@@ -162,20 +198,23 @@ interface hyperbus_responder_if  (
     packet q,r;
     int unsigned edge_count;
     time selected_at;
+    realtime selected_ns;
     bit ca_done,half_word;
     logic [15:0] staged[bit[31:0]];
     int unsigned staged_words;
-    wait(cs_n===0); selected_at=$time; q=new(); edge_count=0;
+    wait(cs_n===0); selected_at=$time; selected_ns=$realtime; q=new(); edge_count=0;
     if(hyperram64 && (deep_sleep || $realtime<ready_ns)) begin
       realtime low_start;
       low_start=$realtime;
       @(posedge cs_n);
       if(deep_sleep && low_start-entry_ns>=10000.0 && $realtime-low_start>=200.0) begin
         reset_registers(); ready_ns=$realtime+150000.0;
-        next_refresh_ns=ready_ns+nominal_refresh_ns; q.code[6]=1;
+        restart_refresh(ready_ns); q.code[6]=1;
       end else q.code[7]=1;
       notify_request(q); return;
     end
+    if(hyperram64 && refresh_busy_duration_ns>0.0)
+      q.refresh_busy_at_select=refresh_at_select(selected_ns,q.refresh_row);
     if(!(wrap_words inside {8,16,32,64}) || latency<3 || skew_ns<0)
       $fatal(1,"HyperBus timing or wrap length");
     if(mapped) begin
@@ -194,9 +233,10 @@ interface hyperbus_responder_if  (
           q.rwds_schedule_used=1;
         end else begin
           extra=fixed_latency || r.code[0] || (refresh_interval!=0 && ++accesses%refresh_interval==0);
-          if(hyperram64 && $realtime>=next_refresh_ns) begin
+          if(hyperram64 && refresh_busy_duration_ns>0.0) extra|=q.refresh_busy_at_select;
+          else if(hyperram64 && selected_ns>=next_refresh_ns) begin
             extra=1;
-            next_refresh_ns=$realtime+refresh_ns(reg_words[CR1],nominal_refresh_ns);
+            next_refresh_ns=selected_ns+refresh_ns(reg_words[CR1],nominal_refresh_ns);
           end
         end
         q.rwds_initial_extra=extra;
@@ -304,6 +344,7 @@ interface hyperbus_responder_if  (
     join_any
     disable fork;
     q.count=q.data.size();
+    refresh_idle_since_ns=$realtime;
     if(max_cs && $time-selected_at>max_cs) q.code[2]=1;
     if(!ca_done || half_word || (!q.count && !q.code[11]) || (q.meta[1] && q.write && q.count!=1))
       q.code[1]=1;
@@ -312,8 +353,10 @@ interface hyperbus_responder_if  (
       if(!valid_write(q.address,q.data[0][15:0])) q.code[5]=1;
       else if(q.address==CR0) update_cr0(q.data[0][15:0]);
       else begin
+        realtime base_ns;
         reg_words[CR1]=q.data[0][15:0];
-        next_refresh_ns=$realtime+refresh_ns(reg_words[CR1],nominal_refresh_ns);
+        base_ns=refresh_busy_until_ns>$realtime?refresh_busy_until_ns:$realtime;
+        next_refresh_ns=base_ns+refresh_ns(reg_words[CR1],nominal_refresh_ns);
       end
     end
     if(q.deferred_write) begin
@@ -336,6 +379,8 @@ interface hyperbus_responder_if  (
     idle();
     forever begin
       wait(rst_n===1);
+      if(hyperram64 && refresh_busy_duration_ns>0.0)
+        restart_refresh(ready_ns>$realtime?ready_ns:$realtime);
       fork
         begin forever respond(); end
         wait(rst_n!==1);
@@ -346,7 +391,10 @@ interface hyperbus_responder_if  (
         bit recovering;
         recovering=deep_sleep || $realtime<ready_ns;
         reset_registers();
-        if(recovering) ready_ns=$realtime+150000.0;
+        if(recovering) begin
+          ready_ns=$realtime+150000.0;
+          restart_refresh(ready_ns);
+        end
       end
       reset_epoch++;
       if(flush_on_reset) discard_queued();
