@@ -124,6 +124,7 @@ package hyperflash_pkg;
   typedef struct packed {
     bit active,legacy_exit_pending;
     bit [31:0] sector_base;
+    int unsigned sector_words;
     id_cfi_state_t decode;
   } ssr_state_t;
   typedef enum {READ_SSR, PROGRAM_SSR, LOCK_SSR_REGION} ssr_request_t;
@@ -163,6 +164,47 @@ package hyperflash_pkg;
   localparam int unsigned WRITE_BUFFER_WORDS=256;
   localparam int unsigned SSR_WORDS=512,SSR_REGION_WORDS=16;
   localparam int unsigned SSR_ID_WORDS=8,SSR_LOCK_LOW=8,SSR_LOCK_HIGH=9;
+  localparam int unsigned FLASH_MAIN_SECTOR_WORDS=131072, FLASH_PARAMETER_SECTOR_WORDS=2048;
+  localparam int unsigned FLASH_PARAMETER_WORDS=8*FLASH_PARAMETER_SECTOR_WORDS;
+  typedef bit [32:0] flash_storage_key_t;
+  typedef struct packed {
+    bit [31:0] first_word;
+    int unsigned word_count;
+    flash_storage_key_t protection_key;
+  } flash_sector_t;
+
+  function automatic bit [31:0] flash_boot_sector_base(input longint unsigned capacity_words,
+      input int unsigned main_words,input bit top);
+    return top && capacity_words>=main_words ? 32'(capacity_words-main_words) : 0;
+  endfunction
+
+  function automatic flash_sector_t flash_sector_at(input bit [31:0] address,
+      input int unsigned main_words,input longint unsigned capacity_words,input bit [1:0] mapping);
+    flash_sector_t result;
+    bit [31:0] main_base,boot_base,parameter_base,offset;
+    main_base=address-address%main_words;
+    result='{main_base,main_words,{1'b0,main_base}};
+    if(mapping[1] || main_words!=FLASH_MAIN_SECTOR_WORDS || capacity_words<main_words) return result;
+    boot_base=flash_boot_sector_base(capacity_words,main_words,mapping[0]);
+    if(main_base!=boot_base) return result;
+    parameter_base=mapping[0] ? boot_base+main_words-FLASH_PARAMETER_WORDS : boot_base;
+    if(address>=parameter_base && address-parameter_base<FLASH_PARAMETER_WORDS) begin
+      offset=address-parameter_base;
+      offset-=offset%FLASH_PARAMETER_SECTOR_WORDS;
+      result='{parameter_base+offset,FLASH_PARAMETER_SECTOR_WORDS,{1'b1,offset}};
+    end else begin
+      result.word_count=main_words-FLASH_PARAMETER_WORDS;
+      if(!mapping[0]) result.first_word=boot_base+FLASH_PARAMETER_WORDS;
+    end
+    return result;
+  endfunction
+
+  function automatic flash_storage_key_t flash_word_key(input bit [31:0] address,
+      input flash_sector_t sector);
+    if(sector.protection_key[32])
+      return sector.protection_key+(address-sector.first_word);
+    return {1'b0,address};
+  endfunction
   localparam bit [15:0] SR_READY=16'h0080,SR_PROGRAM_FAIL=16'h0010,SR_BUFFER_ABORT=16'h0008;
   localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
   localparam bit [15:0] SR_PROTECTION_FAIL=16'h0002;
@@ -358,7 +400,7 @@ package hyperflash_pkg;
   endfunction
 
   function automatic bit apply_id_cfi_command(ref id_cfi_state_t state,
-      input bit [31:0] address,input logic [7:0] command,input int unsigned sector_words);
+      input bit [31:0] address,input logic [7:0] command,input bit [31:0] sector_base);
     bit first_address,second_address,id_select;
     first_address=address[10:0]==UNLOCK_FIRST[10:0];
     second_address=address[10:0]==UNLOCK_SECOND[10:0];
@@ -370,7 +412,7 @@ package hyperflash_pkg;
     if(first_address && (command===8'h98 || id_select)) begin
       state.active=1;
       state.unlock_step=0;
-      state.sector_base=address-address%sector_words;
+      state.sector_base=sector_base;
       return 1;
     end
     if(!state.active && first_address && command===8'haa) begin
@@ -398,13 +440,16 @@ package hyperflash_pkg;
 
   function automatic flash_action_t decode_flash_command(ref id_cfi_state_t id,
       ref program_state_t program_cfg,input bit [31:0] address,
-      const ref logic [31:0] words[$],input int unsigned sector_words);
+      const ref logic [31:0] words[$],input int unsigned sector_words,
+      input longint unsigned capacity_words=0,input bit [1:0] mapping=2'b10);
     bit unlock_address;
     bit [31:0] sector_base;
+    flash_sector_t sector;
     logic [7:0] command;
     if(!words.size()) return abort_program_sequence(program_cfg);
     unlock_address=address[10:0]==UNLOCK_FIRST[10:0];
-    sector_base=address-address%sector_words;
+    sector=flash_sector_at(address,sector_words,capacity_words,mapping);
+    sector_base=sector.first_word;
     command=words[0][7:0];
     if(program_cfg.phase==WORD_LOAD) begin
       program_cfg.phase=PROGRAM_IDLE;
@@ -499,25 +544,30 @@ package hyperflash_pkg;
     if(program_cfg.aborted && !((unlock_address && command===8'haa) ||
         (address[10:0]==UNLOCK_SECOND[10:0] && command===8'h55 && id.unlock_step==1)))
       return CMD_INVALID;
-    return apply_id_cfi_command(id,address,command,sector_words) ? CMD_OTHER : CMD_INVALID;
+    return apply_id_cfi_command(id,address,command,sector_base) ? CMD_OTHER : CMD_INVALID;
   endfunction
 
   function automatic bit enter_ssr(ref ssr_state_t ssr,ref id_cfi_state_t id,
       input program_state_t program_cfg,input bit [31:0] address,
-      const ref logic [31:0] words[$],input int unsigned sector_words);
+      const ref logic [31:0] words[$],input int unsigned sector_words,
+      input longint unsigned capacity_words=0,input bit [1:0] mapping=2'b10);
+    flash_sector_t sector;
     if(id.active || id.unlock_step!=2 || program_cfg.phase!=PROGRAM_IDLE ||
        program_cfg.aborted || program_cfg.erase_step || words.size()!=1 ||
        address[10:0]!=UNLOCK_FIRST[10:0] || words[0][7:0]!==8'h88) return 0;
     id.unlock_step=0;
     ssr='0;
     ssr.active=1;
-    ssr.sector_base=address-address%sector_words;
+    sector=flash_sector_at(address,sector_words,capacity_words,mapping);
+    ssr.sector_base=sector.first_word;
+    ssr.sector_words=sector.word_count;
     return 1;
   endfunction
 
   function automatic flash_action_t decode_ssr_command(ref ssr_state_t ssr,
       ref program_state_t program_cfg,input bit [31:0] address,
-      const ref logic [31:0] words[$],input int unsigned sector_words);
+      const ref logic [31:0] words[$],input int unsigned sector_words,
+      input longint unsigned capacity_words=0,input bit [1:0] mapping=2'b10);
     flash_action_t action;
     logic [7:0] command;
     if(ssr.legacy_exit_pending) begin
@@ -540,7 +590,7 @@ package hyperflash_pkg;
         return CMD_INVALID;
       end
     end
-    action=decode_flash_command(ssr.decode,program_cfg,address,words,sector_words);
+    action=decode_flash_command(ssr.decode,program_cfg,address,words,sector_words,capacity_words,mapping);
     if(action==CMD_RESET) ssr='0;
     return action;
   endfunction

@@ -103,7 +103,8 @@ interface hyperbus_responder_if  (
     return base/boundary_words!=addr/boundary_words;
   endfunction
   time max_cs=0;
-  logic [15:0] mem_words[bit[31:0]],reg_words[bit[31:0]];
+  typedef logic [15:0] flash_bank_t[bit [31:0]];
+  flash_bank_t mem_words,reg_words,hyperflash_parameter_words;
   logic [15:0] fill_value='1;
   bit hyperram64,hyperram128,deep_sleep,array_invalid,hybrid_recovery;
   bit hyperflash;
@@ -120,7 +121,7 @@ interface hyperbus_responder_if  (
     ecc_fault_t fault;
     bit programmed,disabled;
   } ecc_unit_t;
-  ecc_unit_t hyperflash_ecc_units[bit [31:0]];
+  ecc_unit_t hyperflash_ecc_units[flash_storage_key_t];
   bit hyperflash_ecc_detect_double=0,hyperflash_ecc_trap_single=0;
   bit hyperflash_ecc_corrected,hyperflash_ecc_double,hyperflash_ecc_trapped;
   bit [31:0] hyperflash_ecc_trap_address;
@@ -135,9 +136,9 @@ interface hyperbus_responder_if  (
   bit hyperflash_nvcr_erase,hyperflash_nvcr_locked,hyperflash_nvcr_invalid;
   time hyperflash_nvcr_program_time=500us,hyperflash_nvcr_erase_time=2ms;
   bit hyperflash_program_ecc_rejected;
-  bit hyperflash_dyb[bit [31:0]],hyperflash_ppb[bit [31:0]];
+  bit hyperflash_dyb[flash_storage_key_t],hyperflash_ppb[flash_storage_key_t];
   bit hyperflash_ppb_locked;
-  bit [31:0] hyperflash_ppb_sector;
+  flash_storage_key_t hyperflash_ppb_sector;
   protection_action_t hyperflash_ppb_action;
   embedded_operation_t hyperflash_ppb_op;
   time hyperflash_ppb_program_time=200us,hyperflash_ppb_erase_time=2ms;
@@ -145,13 +146,14 @@ interface hyperbus_responder_if  (
   bit hyperflash_program_locked,hyperflash_erase_locked;
   time hyperflash_program_time=200us;
   time hyperflash_sector_erase_time=2ms,hyperflash_chip_erase_time=20ms;
+  time hyperflash_parameter_erase_time=500us;
   time hyperflash_program_suspend_time=50us,hyperflash_erase_suspend_time=50us;
   embedded_operation_t hyperflash_program_op,hyperflash_erase_op;
   embedded_operation_t hyperflash_blank_op;
   time hyperflash_blank_check_time=15ms;
   bit hyperflash_blank_non_erased,hyperflash_embedded_error;
   bit hyperflash_status_pending,hyperflash_chip_erase;
-  bit [31:0] hyperflash_erase_base;
+  flash_sector_t hyperflash_erasing;
   logic [15:0] hyperflash_status_errors=0;
   logic [15:0] hyperflash_program_data[$];
 
@@ -191,6 +193,7 @@ interface hyperbus_responder_if  (
     hyperflash_protection='0;
     hyperflash_dyb.delete();
     hyperflash_ppb.delete();
+    hyperflash_parameter_words.delete();
     hyperflash_ppb_locked=0;
     hyperflash_ecc_units.delete();
     hyperflash_nvcr=ECC_VCR_RESET;
@@ -262,13 +265,15 @@ interface hyperbus_responder_if  (
   function automatic bit inject_hyperflash_ecc_fault(input logic [31:0] half_page_address,
       input logic [127:0] data_mask,input logic [7:0] syndrome_mask=0);
     ecc_unit_t unit_data;
+    flash_storage_key_t key;
     if(!hyperflash || $isunknown({half_page_address,data_mask,syndrome_mask}) ||
        half_page_address[2:0]!=0 || 64'(half_page_address)>=capacity_words ||
        $countones({data_mask,syndrome_mask})>2) return 0;
-    unit_data=hyperflash_ecc_units.exists(half_page_address)?hyperflash_ecc_units[half_page_address]:'0;
+    key=hyperflash_storage_at(half_page_address);
+    unit_data=hyperflash_ecc_units.exists(key)?hyperflash_ecc_units[key]:'0;
     unit_data.fault.data_mask=data_mask;
     unit_data.fault.syndrome_mask=syndrome_mask;
-    hyperflash_ecc_units[half_page_address]=unit_data;
+    hyperflash_ecc_units[key]=unit_data;
     return 1;
   endfunction
 
@@ -295,6 +300,7 @@ interface hyperbus_responder_if  (
 
   function automatic logic [15:0] read_hyperflash_ecc(input bit [31:0] address);
     bit [31:0] base;
+    flash_storage_key_t key;
     ecc_unit_t unit_data;
     bit corrected;
     if(hyperflash_ecc.register_read) begin
@@ -307,7 +313,8 @@ interface hyperbus_responder_if  (
       endcase
     end
     base={address[31:3],3'b000};
-    unit_data=hyperflash_ecc_units.exists(base)?hyperflash_ecc_units[base]:'0;
+    key=hyperflash_storage_at(base);
+    unit_data=hyperflash_ecc_units.exists(key)?hyperflash_ecc_units[key]:'0;
     observe_hyperflash_ecc(base,unit_data,0);
     corrected=!unit_data.disabled && $countones(unit_data.fault)==1;
     return {11'h0,hyperflash_ecc_double,hyperflash_ecc_corrected,
@@ -315,21 +322,44 @@ interface hyperbus_responder_if  (
             corrected && (|unit_data.fault.data_mask),unit_data.disabled};
   endfunction
 
-  function automatic bit hyperflash_sector_locked(input bit [31:0] address);
-    bit [31:0] sector;
-    sector=address/hyperflash_sector_words;
-    return hyperflash_dyb.exists(sector) || hyperflash_ppb.exists(sector);
+  function automatic flash_sector_t hyperflash_sector_at(input bit [31:0] address);
+    return flash_sector_at(address,hyperflash_sector_words,capacity_words,hyperflash_active_cr[9:8]);
   endfunction
 
-  function automatic bit hyperflash_erase_includes(input bit [31:0] address);
-    if(hyperflash_chip_erase) return !hyperflash_sector_locked(address);
-    return address>=hyperflash_erase_base && address-hyperflash_erase_base<hyperflash_sector_words;
+  function automatic flash_storage_key_t hyperflash_storage_at(input bit [31:0] address);
+    return flash_word_key(address,hyperflash_sector_at(address));
+  endfunction
+
+  function automatic logic [15:0] hyperflash_array_value(input flash_storage_key_t key);
+    bit [31:0] offset;
+    offset=key[31:0];
+    if(key[32]) return hyperflash_parameter_words.exists(offset)?hyperflash_parameter_words[offset]:16'hffff;
+    return mem_words.exists(offset)?mem_words[offset]:16'hffff;
+  endfunction
+
+  function automatic bit hyperflash_sector_locked(input flash_storage_key_t key);
+    return hyperflash_dyb.exists(key) || hyperflash_ppb.exists(key);
+  endfunction
+
+  function automatic bit hyperflash_erase_includes(input flash_storage_key_t key);
+    bit [31:0] offset;
+    flash_storage_key_t first_key,physical_sector;
+    offset=key[31:0];
+    if(hyperflash_chip_erase) begin
+      physical_sector=key[32] ? {1'b1,offset-offset%FLASH_PARAMETER_SECTOR_WORDS} :
+                               {1'b0,offset-offset%hyperflash_sector_words};
+      return !hyperflash_sector_locked(physical_sector);
+    end
+    first_key=flash_word_key(hyperflash_erasing.first_word,hyperflash_erasing);
+    return key>=first_key && key-first_key<hyperflash_erasing.word_count;
   endfunction
 
   function automatic logic [15:0] hyperflash_protection_value(input bit [31:0] address);
     bit dyb_locked,ppb_locked;
-    dyb_locked=hyperflash_dyb.exists(address/hyperflash_sector_words)!=0;
-    ppb_locked=hyperflash_ppb.exists(address/hyperflash_sector_words)!=0;
+    flash_sector_t sector;
+    sector=hyperflash_sector_at(address);
+    dyb_locked=hyperflash_dyb.exists(sector.protection_key)!=0;
+    ppb_locked=hyperflash_ppb.exists(sector.protection_key)!=0;
     if(hyperflash_protection.combined_read)
       return {13'h1fff,!ppb_locked,!dyb_locked,!(dyb_locked || ppb_locked)};
     case(hyperflash_protection.space)
@@ -340,23 +370,26 @@ interface hyperbus_responder_if  (
     endcase
   endfunction
 
-  function automatic void start_hyperflash_blank_check(input bit [31:0] sector_base);
-    int unsigned inspected;
-    inspected=hyperflash_sector_words;
-    hyperflash_blank_non_erased=0;
+  function automatic int unsigned first_nonblank(const ref flash_bank_t bank,
+      input bit [31:0] first_word,input int unsigned word_count);
     // Sparse, unwritten words already hold the erased value.
-    foreach(mem_words[address]) begin
-      if(address>=sector_base && address-sector_base<hyperflash_sector_words &&
-         mem_words[address]!==16'hffff) begin
-        inspected=address-sector_base+1;
-        hyperflash_blank_non_erased=1;
-        break;
-      end
-    end
+    foreach(bank[address])
+      if(address>=first_word && address-first_word<word_count && bank[address]!==16'hffff)
+        return address-first_word;
+    return word_count;
+  endfunction
+
+  function automatic void start_hyperflash_blank_check(input flash_sector_t sector);
+    int unsigned inspected,first_programmed;
+    if(sector.protection_key[32])
+      first_programmed=first_nonblank(hyperflash_parameter_words,sector.protection_key[31:0],sector.word_count);
+    else first_programmed=first_nonblank(mem_words,sector.first_word,sector.word_count);
+    hyperflash_blank_non_erased=first_programmed<sector.word_count;
+    inspected=first_programmed+int'(hyperflash_blank_non_erased);
     hyperflash_status_errors&=~(SR_ERASE_FAIL | SR_PROTECTION_FAIL);
     hyperflash_status_pending=0;
     hyperflash_blank_op.completion_time=$realtime+
-        realtime'(hyperflash_blank_check_time)*inspected/hyperflash_sector_words;
+        realtime'(hyperflash_blank_check_time)*inspected/sector.word_count;
     hyperflash_blank_op.phase=OP_RUNNING;
   endfunction
 
@@ -387,29 +420,36 @@ interface hyperbus_responder_if  (
       end
       else foreach(hyperflash_program_data[i]) begin
         bit [31:0] address;
-        bit [31:0] base;
+        flash_storage_key_t key,base;
         ecc_unit_t unit_data;
         logic [15:0] old_word;
         address=hyperflash_program_cfg.first_word+32'(i);
-        base={address[31:3],3'b000};
+        key=hyperflash_storage_at(address);
+        base={key[32:3],3'b000};
         if(i==0 || address[2:0]==0) begin
           unit_data=hyperflash_ecc_units.exists(base)?hyperflash_ecc_units[base]:'0;
           unit_data.disabled|=unit_data.programmed;
           unit_data.programmed=1;
           hyperflash_ecc_units[base]=unit_data;
         end
-        old_word=mem_words.exists(address)?mem_words[address]:16'hffff;
-        store_memory_word(address,old_word & hyperflash_program_data[i]);
+        old_word=hyperflash_array_value(key);
+        if(key[32]) hyperflash_parameter_words[key[31:0]]=old_word & hyperflash_program_data[i];
+        else store_memory_word(key[31:0],old_word & hyperflash_program_data[i]);
       end
       hyperflash_program_data.delete();
     end
     if(advance_operation(hyperflash_erase_op,$realtime)) begin
       if(hyperflash_erase_locked) hyperflash_status_errors|=SR_PROTECTION_FAIL | SR_ERASE_FAIL;
       else begin
-        bit [31:0] affected[$];
+        flash_storage_key_t affected[$];
         foreach(mem_words[address])
-          if(hyperflash_erase_includes(address)) affected.push_back(address);
-        foreach(affected[i]) mem_words.delete(affected[i]);
+          if(hyperflash_erase_includes({1'b0,address})) affected.push_back({1'b0,address});
+        foreach(hyperflash_parameter_words[offset])
+          if(hyperflash_erase_includes({1'b1,offset})) affected.push_back({1'b1,offset});
+        foreach(affected[i]) begin
+          if(affected[i][32]) hyperflash_parameter_words.delete(affected[i][31:0]);
+          else mem_words.delete(affected[i][31:0]);
+        end
         affected.delete();
         foreach(hyperflash_ecc_units[base])
           if(hyperflash_erase_includes(base)) affected.push_back(base);
@@ -444,7 +484,7 @@ interface hyperbus_responder_if  (
     protection_action_t protection_action;
     ecc_action_t ecc_action;
     interrupt_access_t irq_access;
-    bit [31:0] sector;
+    flash_sector_t sector;
     if(operation_busy(hyperflash_blank_op) || hyperflash_embedded_error) begin
       if(q.code || q.count!=1) return;
       if(q.address[10:0]==UNLOCK_FIRST[10:0] && q.data[0][7:0]===8'h70) action=CMD_STATUS;
@@ -487,11 +527,11 @@ interface hyperbus_responder_if  (
       action=abort_program_sequence(hyperflash_program_cfg);
     end else if(hyperflash_ssr.active) begin
       action=decode_ssr_command(hyperflash_ssr,hyperflash_program_cfg,q.address[31:0],
-                                q.data,hyperflash_sector_words);
+                                q.data,hyperflash_sector_words,capacity_words,hyperflash_active_cr[9:8]);
     end else if(hyperflash_irq_access==IRQ_NONE && hyperflash_ecc.space==ECC_ARRAY &&
                 hyperflash_protection.space==PROTECTION_ARRAY &&
                 enter_ssr(hyperflash_ssr,hyperflash_id,hyperflash_program_cfg,q.address[31:0],
-                          q.data,hyperflash_sector_words)) begin
+                          q.data,hyperflash_sector_words,capacity_words,hyperflash_active_cr[9:8])) begin
       hyperflash_status_pending=0;
       return;
     end else begin
@@ -558,15 +598,15 @@ interface hyperbus_responder_if  (
         protection_action=decode_protection_command(hyperflash_protection,hyperflash_id,
             hyperflash_program_cfg,q.address[31:0],q.data);
         if(protection_action!=PROTECTION_OTHER) begin
-          sector=q.address[31:0]/hyperflash_sector_words;
+          sector=hyperflash_sector_at(q.address[31:0]);
           case(protection_action)
             PROTECTION_SET,PROTECTION_CLEAR,PROTECTION_ERASE_ALL: begin
               if(hyperflash_protection.space==PROTECTION_DYB) begin
-                if(protection_action==PROTECTION_SET) hyperflash_dyb[sector]=1;
-                else hyperflash_dyb.delete(sector);
+                if(protection_action==PROTECTION_SET) hyperflash_dyb[sector.protection_key]=1;
+                else hyperflash_dyb.delete(sector.protection_key);
               end else if(hyperflash_protection.space==PROTECTION_PPB_LOCK) hyperflash_ppb_locked=1;
               else begin
-                hyperflash_ppb_sector=sector;
+                hyperflash_ppb_sector=sector.protection_key;
                 hyperflash_ppb_action=protection_action;
                 hyperflash_status_errors&=~(SR_PROTECTION_FAIL |
                     (protection_action==PROTECTION_SET ? SR_PROGRAM_FAIL : SR_ERASE_FAIL));
@@ -589,7 +629,7 @@ interface hyperbus_responder_if  (
         end
       end
       action=decode_flash_command(hyperflash_id,hyperflash_program_cfg,q.address[31:0],
-                                 q.data,hyperflash_sector_words);
+                                 q.data,hyperflash_sector_words,capacity_words,hyperflash_active_cr[9:8]);
     end
     case(action)
       CMD_STATUS: hyperflash_status_pending=1;
@@ -604,15 +644,15 @@ interface hyperbus_responder_if  (
       CMD_BLANK_CHECK: begin
         if(hyperflash_erase_op.phase!=OP_IDLE) q.code[5]=1;
         else begin
-          start_hyperflash_blank_check(q.address[31:0]-q.address[31:0]%hyperflash_sector_words);
+          start_hyperflash_blank_check(hyperflash_sector_at(q.address[31:0]));
           advance_hyperflash_operations();
         end
       end
       CMD_BUFFER_DATA: hyperflash_program_data.push_back(q.data[0][15:0]);
       CMD_WORD_DATA,CMD_BUFFER_START: begin
+        sector=hyperflash_sector_at(hyperflash_program_cfg.first_word);
         if(!hyperflash_ssr.active && hyperflash_erase_op.phase==OP_SUSPENDED &&
-           hyperflash_program_cfg.first_word/hyperflash_sector_words==
-           hyperflash_erase_base/hyperflash_sector_words) begin
+           sector.protection_key==hyperflash_erasing.protection_key) begin
           hyperflash_status_errors|=SR_PROGRAM_FAIL;
           hyperflash_program_data.delete();
           q.code[5]=1;
@@ -641,13 +681,14 @@ interface hyperbus_responder_if  (
             else if(hyperflash_ssr_locked(offset)) hyperflash_program_locked=1;
           end
         end else begin
-          hyperflash_program_locked=hyperflash_sector_locked(hyperflash_program_cfg.first_word);
+          hyperflash_program_locked=hyperflash_sector_locked(sector.protection_key);
         end
         if(!hyperflash_program_ssr && hyperflash_ecc_detect_double) begin
           foreach(hyperflash_program_data[i]) begin
-            bit [31:0] address,base;
+            bit [31:0] address;
+            flash_storage_key_t base;
             address=hyperflash_program_cfg.first_word+32'(i);
-            base={address[31:3],3'b000};
+            base=hyperflash_storage_at({address[31:3],3'b000});
             if((i==0 || address[2:0]==0) && hyperflash_ecc_units.exists(base) &&
                hyperflash_ecc_units[base].programmed) begin
               hyperflash_program_ecc_rejected=1;
@@ -666,13 +707,15 @@ interface hyperbus_responder_if  (
           return;
         end
         hyperflash_chip_erase=(action==CMD_CHIP_ERASE);
-        hyperflash_erase_base=q.address[31:0]-q.address[31:0]%hyperflash_sector_words;
+        hyperflash_erasing=hyperflash_sector_at(q.address[31:0]);
         hyperflash_status_errors&=~(SR_PROTECTION_FAIL | SR_ERASE_FAIL);
-        hyperflash_erase_locked=!hyperflash_chip_erase && hyperflash_sector_locked(hyperflash_erase_base);
+        hyperflash_erase_locked=!hyperflash_chip_erase && hyperflash_sector_locked(hyperflash_erasing.protection_key);
         hyperflash_erase_op.phase=OP_RUNNING;
         hyperflash_erase_op.completion_time=$realtime+(hyperflash_erase_locked ?
             hyperflash_protection_error_time :
-            (hyperflash_chip_erase ? hyperflash_chip_erase_time : hyperflash_sector_erase_time));
+            (hyperflash_chip_erase ? hyperflash_chip_erase_time :
+             (hyperflash_erasing.protection_key[32] ? hyperflash_parameter_erase_time :
+              hyperflash_sector_erase_time)));
         advance_hyperflash_operations();
       end
       CMD_PROGRAM_SUSPEND: if(hyperflash_program_op.phase==OP_RUNNING) begin
@@ -911,8 +954,8 @@ interface hyperbus_responder_if  (
       return 'x;
     end
     if(reg_space) return reg_words.exists(addr)?reg_words[addr]:fill_value;
+    if(hyperflash) return hyperflash_array_value(hyperflash_storage_at(addr));
     if(mem_words.exists(addr)) return mem_words[addr];
-    if(hyperflash) return 16'hffff;
     if(array_invalid ||
        (addr<DIE_WORDS && pasr_fill_expired[addr/PASR_PART_WORDS])) return 'x;
     return fill_value;
@@ -1067,7 +1110,7 @@ interface hyperbus_responder_if  (
           int unsigned flash_page_pause_ck,flash_page_words;
           ecc_space_t config_read;
           interrupt_access_t irq_read;
-          bit ecc_seen[bit [31:0]];
+          bit ecc_seen[flash_storage_key_t];
           logic [15:0] status_word;
           status_read=0; embedded_busy=0; program_suspended=0; erase_suspended=0;
           config_read=ECC_ARRAY;
@@ -1102,7 +1145,8 @@ interface hyperbus_responder_if  (
           dq_oe=1; rwds_oe=1;
           while(mapped || q.data.size()<r.data.size()) begin
             logic [15:0] word_value;
-            bit [31:0] addr,ecc_base;
+            bit [31:0] addr,ecc_logical_base;
+            flash_storage_key_t ecc_base;
             bit ecc_array_data,ecc_double,ecc_status_word;
             ecc_unit_t ecc_unit;
             longint unsigned effective;
@@ -1161,23 +1205,27 @@ interface hyperbus_responder_if  (
               word_value=q.data.size() ? 'x : hyperflash_protection_value(addr);
               hyperflash_protection.combined_read=0;
             end else if(hyperflash && hyperflash_ssr.active && addr>=hyperflash_ssr.sector_base &&
-                        addr-hyperflash_ssr.sector_base<hyperflash_sector_words) begin
+                        addr-hyperflash_ssr.sector_base<hyperflash_ssr.sector_words) begin
               word_value=(addr-hyperflash_ssr.sector_base<SSR_WORDS) ?
                          hyperflash_ssr_words[addr-hyperflash_ssr.sector_base] : 'x;
             end else if(!hyperflash_id.active && ((program_suspended &&
                     addr[31:8]==hyperflash_program_cfg.first_word[31:8]) || (erase_suspended &&
-                    addr>=hyperflash_erase_base && addr-hyperflash_erase_base<hyperflash_sector_words)))
+                    addr>=hyperflash_erasing.first_word &&
+                    addr-hyperflash_erasing.first_word<hyperflash_erasing.word_count)))
               word_value='x;
             else if(mapped) begin
               word_value=mapped_value(ca[46],addr);
-              ecc_base={addr[31:3],3'b000};
-              if(hyperflash && !hyperflash_id.active && hyperflash_ecc_units.exists(ecc_base)) begin
-                ecc_unit=hyperflash_ecc_units[ecc_base];
-                ecc_array_data=|ecc_unit.fault;
-                ecc_double=ecc_array_data && !ecc_unit.disabled && hyperflash_ecc_detect_double &&
-                           $countones(ecc_unit.fault)==2;
-                if(ecc_unit.disabled || $countones(ecc_unit.fault)>1)
-                  word_value^=ecc_unit.fault.data_mask[16*int'(addr[2:0])+:16];
+              if(hyperflash && !hyperflash_id.active) begin
+                ecc_logical_base={addr[31:3],3'b000};
+                ecc_base=hyperflash_storage_at(ecc_logical_base);
+                if(hyperflash_ecc_units.exists(ecc_base)) begin
+                  ecc_unit=hyperflash_ecc_units[ecc_base];
+                  ecc_array_data=|ecc_unit.fault;
+                  ecc_double=ecc_array_data && !ecc_unit.disabled && hyperflash_ecc_detect_double &&
+                             $countones(ecc_unit.fault)==2;
+                  if(ecc_unit.disabled || $countones(ecc_unit.fault)>1)
+                    word_value^=ecc_unit.fault.data_mask[16*int'(addr[2:0])+:16];
+                end
               end
             end
             else word_value=r.data[q.data.size()][15:0];
@@ -1185,7 +1233,7 @@ interface hyperbus_responder_if  (
               @(ck); #(skew_ns); half_word=j[0];
               if(j==1 && ecc_status_word) word_value=read_hyperflash_ecc(addr);
               if(j==1 && ecc_array_data && !ecc_seen.exists(ecc_base)) begin
-                observe_hyperflash_ecc(ecc_base,ecc_unit,1);
+                observe_hyperflash_ecc(ecc_logical_base,ecc_unit,1);
                 ecc_seen[ecc_base]=1;
                 if(ecc_double && !hyperflash_active_cr[2]) q.hyperflash_ecc_rwds_stall=1;
               end
@@ -1267,7 +1315,7 @@ interface hyperbus_responder_if  (
                        hyperflash_sector_erase_time,hyperflash_chip_erase_time,hyperflash_program_suspend_time,
                        hyperflash_erase_suspend_time,hyperflash_ppb_program_time,hyperflash_ppb_erase_time,
                        hyperflash_protection_error_time,hyperflash_blank_check_time,
-                       hyperflash_nvcr_program_time,hyperflash_nvcr_erase_time})))
+                       hyperflash_nvcr_program_time,hyperflash_nvcr_erase_time,hyperflash_parameter_erase_time})))
       $fatal(1,"Invalid HyperFlash ID-CFI profile");
     running=1;
     idle();

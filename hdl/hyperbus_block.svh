@@ -371,7 +371,6 @@ task automatic hyperflash_program(input logic [31:0] address,input logic [31:0] 
     input bit buffered,input int unsigned sector_words,read_latency,polls,
     output logic [15:0] flash_status,output int unsigned status,input bit wait_for_completion=1);
   import hyperflash_pkg::*;
-  bit [31:0] sector_base;
   status=1; flash_status='x;
   if($isunknown({address,sector_words,read_latency,polls}) || read_latency<3 || !polls ||
      !payload.size() || payload.size()>WRITE_BUFFER_WORDS-int'(address[7:0]) ||
@@ -382,13 +381,13 @@ task automatic hyperflash_program(input logic [31:0] address,input logic [31:0] 
   hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
   hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
   if(buffered) begin
-    sector_base=address-address%sector_words;
-    hyperflash_command(sector_base|UNLOCK_FIRST,16'h0025,status); if(status) return;
-    hyperflash_command(sector_base,16'(payload.size()-1),status); if(status) return;
+    // The selected sector can have a different size from the main sectors.
+    hyperflash_command(address,16'h0025,status); if(status) return;
+    hyperflash_command(address,16'(payload.size()-1),status); if(status) return;
     foreach(payload[i]) begin
       hyperflash_command(address+32'(i),payload[i][15:0],status); if(status) return;
     end
-    hyperflash_command(sector_base,16'h0029,status);
+    hyperflash_command(address,16'h0029,status);
   end else begin
     hyperflash_command(UNLOCK_FIRST,16'h00a0,status); if(status) return;
     hyperflash_write_words(address,payload,status);
@@ -438,7 +437,7 @@ task automatic hyperflash_program_ssr(input logic [31:0] sector_base,
   int unsigned exit_status;
   status=1; flash_status='x;
   if($isunknown({sector_base,offset,sector_words}) || sector_words<2048 ||
-     (sector_words & (sector_words-1)) || sector_base%sector_words ||
+     (sector_words & (sector_words-1)) || sector_base[10:0]!=0 ||
      offset>=SSR_WORDS || !data.size() || data.size()>SSR_WORDS-offset ||
      data.size()>WRITE_BUFFER_WORDS-int'(offset[7:0])) return;
   foreach(data[i]) begin

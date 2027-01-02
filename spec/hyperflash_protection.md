@@ -1,6 +1,6 @@
 # HyperFlash sector protection
 
-The HyperFlash responder models the S26KL-S/S26KS-S persistent protection method for uniform sectors. Each sector has a volatile Dynamic Protection Bit (DYB) and a nonvolatile Persistent Protection Bit (PPB). A sector is protected when either bit reads zero. Hardware reset clears DYB protection, releases the global PPB write lock, and retains completed PPB changes. The command-space exit returns to array access and preserves both kinds of protection.
+The HyperFlash responder models the S26KL-S/S26KS-S persistent protection method for main and optional [parameter sectors](hyperflash_parameter_sectors.md). Each sector has a volatile Dynamic Protection Bit (DYB) and a nonvolatile Persistent Protection Bit (PPB). A sector is protected when either bit reads zero. Hardware reset clears DYB protection, releases the global PPB write lock, and retains completed PPB changes. The command-space exit returns to array access and preserves both kinds of protection.
 
 Call `hyperflash_sector_protection` or use `hyperbus_hyperflash_protection_seq` from array mode. Set `p_request` and, for a sector operation, `p_address` to any word address in that sector. The service enters the selected Alternate Sector Overlay (ASO) after the two unlock writes and issues the common exit command before returning. Raw traffic can also use the two-write legacy exit, `90h` followed by `00h`.
 
