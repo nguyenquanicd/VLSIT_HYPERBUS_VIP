@@ -9,7 +9,7 @@ The S26KL/S26KS-S profile can map eight 4 KiB parameter sectors into the first o
 | `10b` | Uniform 256 KiB sectors. | Bottom 256 KiB |
 | `11b` | Uniform 256 KiB sectors. | Top 256 KiB |
 
-`flash_boot_sector_base` returns the selected boot block base from the capacity, main sector size and top/bottom selection. The boot-block selection is geometry only. Enforcing Read Password mode and redirecting protected array traffic requires the ASP/password feature.
+`flash_boot_sector_base` returns the selected boot block base from the capacity, main sector size and top/bottom selection. See [Read Password mode](hyperflash_asp.md) for enforcing that selection while the device is locked.
 
 Call `hyperflash_sector_at(word_address)` on the responder to find the exposed first word, word count, and protection key. Use any address inside the selected sector for word program, buffered program, Sector Erase and DYB/PPB commands. Use the exposed first word for the Blank Check, SSR and ID-CFI controller services that accept a sector base. The ID-CFI overlay displays the caller-supplied image. Supply the image for the selected part or bench configuration.
 

@@ -301,6 +301,79 @@ task automatic hyperflash_configuration(input hyperflash_pkg::config_request_t r
   if(!status && result!==(request==ERASE_NVCR ? 16'hffff : value)) status=4;
 endtask
 
+task automatic hyperflash_asp_access(input hyperflash_pkg::asp_request_t request,
+    input logic [15:0] asp_value,input logic [63:0] password,
+    input int unsigned read_latency,polls,output logic [15:0] asp_result,flash_status,
+    output logic [63:0] password_result,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] selector;
+  int unsigned exit_status;
+  status=1; asp_result='x; password_result='x; flash_status='x;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({read_latency,polls}) || read_latency<3 || !polls)
+    return;
+  case(request)
+    READ_ASPR,PROGRAM_ASPR: selector=16'h0040;
+    READ_PASSWORD,PROGRAM_PASSWORD,UNLOCK_PASSWORD: selector=16'h0060;
+    default: return;
+  endcase
+  if(request==PROGRAM_ASPR && $isunknown(asp_value & ASPR_WRITABLE)) return;
+  if((request inside {PROGRAM_PASSWORD,UNLOCK_PASSWORD}) && $isunknown(password)) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  if($isunknown(flash_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND))) begin status=4; return; end
+  if(flash_status & (SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND)) begin status=6; return; end
+  if(request inside {PROGRAM_ASPR,PROGRAM_PASSWORD,UNLOCK_PASSWORD}) begin
+    hyperflash_command(UNLOCK_FIRST,16'h0071,status); if(status) return;
+  end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,selector,status); if(status) return;
+  case(request)
+    READ_ASPR: begin
+      hyperflash_read_word(0,read_latency,asp_result,status);
+      if(!status && $isunknown(asp_result & ASPR_WRITABLE)) status=4;
+    end
+    PROGRAM_ASPR: begin
+      hyperflash_command(0,16'h00a0,status);
+      if(!status) hyperflash_command(0,asp_value | ~ASPR_WRITABLE,status);
+      if(!status) hyperflash_wait_asp_update(read_latency,polls,flash_status,status);
+    end
+    READ_PASSWORD: begin
+      for(int i=0;i<4 && !status;i++) begin
+        logic [15:0] value;
+        hyperflash_read_word(32'(i),read_latency,value,status);
+        if(!status && $isunknown(value)) status=4;
+        if(!status) password_result[16*i+:16]=value;
+      end
+    end
+    PROGRAM_PASSWORD: begin
+      for(int i=0;i<4 && !status;i++) begin
+        hyperflash_command(0,16'h00a0,status);
+        if(!status) hyperflash_command(32'(i),password[16*i+:16],status);
+        if(!status) hyperflash_wait_asp_update(read_latency,polls,flash_status,status);
+      end
+    end
+    UNLOCK_PASSWORD: begin
+      hyperflash_command(0,16'h0025,status);
+      if(!status) hyperflash_command(0,16'h0003,status);
+      for(int i=0;i<4 && !status;i++) hyperflash_command(32'(i),password[16*i+:16],status);
+      if(!status) hyperflash_command(0,16'h0029,status);
+      if(!status) hyperflash_wait_asp_update(read_latency,polls,flash_status,status);
+    end
+    default: ;
+  endcase
+  hyperflash_command(0,16'h00f0,exit_status);
+  if(!status) status=exit_status;
+  if(status) password_result='x;
+endtask
+
+task automatic hyperflash_wait_asp_update(input int unsigned read_latency,polls,
+    output logic [15:0] flash_status,output int unsigned status);
+  import hyperflash_pkg::*;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status);
+  if(!status && $isunknown(flash_status & (SR_PROGRAM_FAIL | SR_PROTECTION_FAIL))) status=4;
+  else if(!status && (flash_status & (SR_PROGRAM_FAIL | SR_PROTECTION_FAIL))) status=6;
+endtask
+
 task automatic hyperflash_read_ecc(input logic [31:0] address,input int unsigned read_latency,polls,
     input bit read_counter,clear_counter,output logic [15:0] ecc_status,error_count,
     output logic [31:0] trap_address,output int unsigned status);

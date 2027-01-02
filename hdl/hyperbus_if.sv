@@ -128,6 +128,20 @@ package hyperflash_pkg;
     id_cfi_state_t decode;
   } ssr_state_t;
   typedef enum {READ_SSR, PROGRAM_SSR, LOCK_SSR_REGION} ssr_request_t;
+  typedef enum bit [1:0] {ASP_ARRAY, ASP_REGISTER, ASP_PASSWORD} asp_space_t;
+  typedef enum bit [2:0] {ASP_IDLE, ASP_DATA, ASP_EXIT_WAIT, ASP_UNLOCK_COUNT,
+                          ASP_UNLOCK_DATA, ASP_UNLOCK_CONFIRM} asp_step_t;
+  typedef struct packed {
+    asp_space_t space;
+    asp_step_t step;
+    bit [3:0] supplied;
+  } asp_state_t;
+  typedef enum {ASP_OTHER, ASP_HANDLED, ASP_INVALID, ASP_PROGRAM_REGISTER,
+                ASP_PROGRAM_PASSWORD, ASP_PASSWORD_WORD, ASP_UNLOCK_PASSWORD,
+                ASP_READ_SR, ASP_CLEAR_SR} asp_action_t;
+  typedef enum {READ_ASPR, PROGRAM_ASPR, READ_PASSWORD, PROGRAM_PASSWORD,
+                UNLOCK_PASSWORD} asp_request_t;
+  localparam bit [15:0] ASPR_RESET=16'hfeff, ASPR_WRITABLE=16'h2a26;
   typedef enum bit [1:0] {PROTECTION_ARRAY, PROTECTION_DYB, PROTECTION_PPB,
                           PROTECTION_PPB_LOCK} protection_space_t;
   typedef enum bit [1:0] {PROTECTION_IDLE, PROTECTION_WRITE, PROTECTION_ERASE,
@@ -240,6 +254,84 @@ package hyperflash_pkg;
   function automatic bit valid_flash_config(input logic [15:0] value);
     return !$isunknown(value) && (value & FLASH_CR_RESERVED)==FLASH_CR_RESERVED &&
            flash_config_latency(value)!=0 && flash_config_wrap(value)!=0;
+  endfunction
+
+  function automatic asp_action_t decode_asp_command(ref asp_state_t asp,ref id_cfi_state_t id,
+      input program_state_t program_cfg,input bit [31:0] address,
+      const ref logic [31:0] words[$],input bit read_password_restricted);
+    logic [15:0] value;
+    if(asp.space==ASP_ARRAY) begin
+      if(id.active || id.unlock_step!=2 || program_cfg.phase!=PROGRAM_IDLE ||
+         program_cfg.aborted || program_cfg.erase_step || words.size()!=1 ||
+         address[10:0]!=UNLOCK_FIRST[10:0]) return ASP_OTHER;
+      case(words[0][7:0])
+        8'h40: if(!read_password_restricted) asp.space=ASP_REGISTER;
+               else return ASP_OTHER;
+        8'h60: asp.space=ASP_PASSWORD;
+        default: return ASP_OTHER;
+      endcase
+      id.unlock_step=0;
+      return ASP_HANDLED;
+    end
+    if(words.size()!=1) begin
+      asp.step=ASP_IDLE;
+      asp.supplied=0;
+      return ASP_INVALID;
+    end
+    value=words[0][15:0];
+    case(asp.step)
+      ASP_DATA: begin
+        asp.step=ASP_IDLE;
+        if($isunknown(value)) return ASP_INVALID;
+        if(asp.space==ASP_REGISTER) return ASP_PROGRAM_REGISTER;
+        if(address<=3) return ASP_PROGRAM_PASSWORD;
+        return ASP_INVALID;
+      end
+      ASP_EXIT_WAIT: begin
+        asp.step=ASP_IDLE;
+        if(value[7:0]!==8'h00) return ASP_INVALID;
+        asp='0;
+        return ASP_HANDLED;
+      end
+      ASP_UNLOCK_COUNT: begin
+        asp.step=ASP_IDLE;
+        asp.supplied=0;
+        if(address!=0 || value!==16'h0003) return ASP_INVALID;
+        asp.step=ASP_UNLOCK_DATA;
+        return ASP_HANDLED;
+      end
+      ASP_UNLOCK_DATA: begin
+        if(address>3 || $isunknown(value) || asp.supplied[address[1:0]]) begin
+          asp.step=ASP_IDLE;
+          asp.supplied=0;
+          return ASP_INVALID;
+        end
+        asp.supplied[address[1:0]]=1;
+        if(&asp.supplied) asp.step=ASP_UNLOCK_CONFIRM;
+        return ASP_PASSWORD_WORD;
+      end
+      ASP_UNLOCK_CONFIRM: begin
+        asp.step=ASP_IDLE;
+        asp.supplied=0;
+        if(address==0 && value[7:0]===8'h29) return ASP_UNLOCK_PASSWORD;
+        return ASP_INVALID;
+      end
+      default: ;
+    endcase
+    case(value[7:0])
+      8'hf0: asp='0;
+      8'h90: asp.step=ASP_EXIT_WAIT;
+      8'h70: if(address[10:0]==UNLOCK_FIRST[10:0]) return ASP_READ_SR;
+             else return ASP_INVALID;
+      8'h71: if(address[10:0]==UNLOCK_FIRST[10:0]) return ASP_CLEAR_SR;
+             else return ASP_INVALID;
+      8'ha0: if(!read_password_restricted || asp.space==ASP_PASSWORD) asp.step=ASP_DATA;
+             else return ASP_INVALID;
+      8'h25: if(asp.space==ASP_PASSWORD && address==0) asp.step=ASP_UNLOCK_COUNT;
+             else return ASP_INVALID;
+      default: return ASP_INVALID;
+    endcase
+    return ASP_HANDLED;
   endfunction
   localparam bit [15:0] ICR_OUTPUT_MASK=16'h8000, IRQ_READY=16'h0010,
                         IRQ_ECC_DOUBLE=16'h0002, IRQ_ECC_SINGLE=16'h0001,

@@ -116,6 +116,17 @@ interface hyperbus_responder_if  (
   logic [15:0] hyperflash_ssr_words[SSR_WORDS];
   bit hyperflash_program_ssr,hyperflash_ssr_factory_rejected;
   protection_state_t hyperflash_protection;
+  asp_state_t hyperflash_asp;
+  bit [15:0] hyperflash_aspr=ASPR_RESET,hyperflash_aspr_next;
+  logic [63:0] hyperflash_password='1,hyperflash_password_attempt;
+  bit [3:0] hyperflash_password_programmed;
+  bit [1:0] hyperflash_password_next,hyperflash_password_word_index;
+  logic [15:0] hyperflash_password_word_value;
+  asp_action_t hyperflash_asp_operation;
+  embedded_operation_t hyperflash_asp_op;
+  bit hyperflash_asp_failed,hyperflash_asp_protected;
+  bit hyperflash_read_password_supported=1;
+  time hyperflash_password_unlock_time=100us;
   ecc_state_t hyperflash_ecc;
   typedef struct packed {
     ecc_fault_t fault;
@@ -195,6 +206,11 @@ interface hyperbus_responder_if  (
     hyperflash_ppb.delete();
     hyperflash_parameter_words.delete();
     hyperflash_ppb_locked=0;
+    hyperflash_aspr=ASPR_RESET;
+    hyperflash_password='1;
+    hyperflash_password_programmed=0;
+    hyperflash_password_next=0;
+    reset_hyperflash_asp();
     hyperflash_ecc_units.delete();
     hyperflash_nvcr=ECC_VCR_RESET;
     hyperflash_nvcr_updated=0;
@@ -208,6 +224,54 @@ interface hyperbus_responder_if  (
     if(running || !hyperflash || $isunknown(bench_id)) return 0;
     for(int i=0;i<SSR_ID_WORDS;i++) hyperflash_ssr_words[i]=bench_id[16*i+:16];
     return 1;
+  endfunction
+
+  function automatic bit hyperflash_password_mode();
+    return hyperflash_aspr[2:1]==2'b01;
+  endfunction
+
+  function automatic bit hyperflash_read_password_restricted();
+    return hyperflash_password_mode() && !hyperflash_aspr[5] && hyperflash_ppb_locked;
+  endfunction
+
+  function automatic void reset_hyperflash_asp();
+    hyperflash_asp='0;
+    hyperflash_asp_op.phase=OP_IDLE;
+    hyperflash_password_attempt=0;
+    hyperflash_ppb_locked=hyperflash_password_mode();
+  endfunction
+
+  function automatic void start_hyperflash_asp(input asp_action_t action,input bit [31:0] address,
+      input logic [15:0] value);
+    hyperflash_asp_operation=action;
+    hyperflash_asp_failed=0;
+    hyperflash_asp_protected=0;
+    case(action)
+      ASP_PROGRAM_REGISTER: begin
+        hyperflash_aspr_next=hyperflash_aspr & (value | ~ASPR_WRITABLE);
+        hyperflash_asp_protected=hyperflash_aspr[2:1]!=2'b11;
+        hyperflash_asp_failed=hyperflash_aspr_next[2:1]==2'b00 ||
+            (!hyperflash_read_password_supported && !hyperflash_aspr_next[5]) ||
+            (hyperflash_aspr_next[2:1]==2'b01 && !(&hyperflash_password_programmed));
+      end
+      ASP_PROGRAM_PASSWORD: begin
+        hyperflash_password_word_index=address[1:0];
+        hyperflash_password_word_value=value;
+        hyperflash_asp_protected=hyperflash_password_mode();
+        hyperflash_asp_failed=address!=32'(hyperflash_password_next);
+      end
+      ASP_UNLOCK_PASSWORD: begin
+        hyperflash_asp_protected=!hyperflash_password_mode() ||
+            hyperflash_password_attempt!==hyperflash_password;
+        hyperflash_password_attempt=0;
+      end
+      default: return;
+    endcase
+    hyperflash_status_errors&=~(SR_PROGRAM_FAIL | SR_PROTECTION_FAIL);
+    hyperflash_asp_op.phase=OP_RUNNING;
+    hyperflash_asp_op.completion_time=$realtime+(action==ASP_UNLOCK_PASSWORD ?
+        hyperflash_password_unlock_time : (hyperflash_asp_protected ?
+        hyperflash_protection_error_time : hyperflash_program_time));
   endfunction
 
   function automatic bit hyperflash_ssr_locked(input int unsigned offset);
@@ -285,12 +349,12 @@ interface hyperbus_responder_if  (
       input ecc_unit_t unit_data,input bit allow_counter);
     int count;
     count=$countones(unit_data.fault);
-    if(unit_data.disabled || !count || (count==2 && !hyperflash_ecc_detect_double)) return;
+    if(unit_data.disabled || !count || (count==2 && !hyperflash_ecc_detect_double && hyperflash_aspr[9])) return;
     hyperflash_ecc_corrected|=count==1;
     hyperflash_ecc_double|=count==2;
     hyperflash_latch_interrupt(count==2 ? IRQ_ECC_DOUBLE : IRQ_ECC_SINGLE);
     if(!hyperflash_ecc_trapped && (count==2 ||
-       (hyperflash_ecc_has_counter() && hyperflash_ecc_trap_single))) begin
+       (hyperflash_ecc_has_counter() && (hyperflash_ecc_trap_single || !hyperflash_aspr[13])))) begin
       hyperflash_ecc_trap_address=base;
       hyperflash_ecc_trapped=1;
     end
@@ -396,7 +460,7 @@ interface hyperbus_responder_if  (
   function automatic bit hyperflash_busy();
     return operation_busy(hyperflash_program_op) || operation_busy(hyperflash_erase_op) ||
            operation_busy(hyperflash_ppb_op) || operation_busy(hyperflash_blank_op) ||
-           operation_busy(hyperflash_nvcr_op);
+           operation_busy(hyperflash_nvcr_op) || operation_busy(hyperflash_asp_op);
   endfunction
 
   function automatic void advance_hyperflash_operations();
@@ -474,6 +538,22 @@ interface hyperbus_responder_if  (
         if(!hyperflash_vcr_loaded) hyperflash_vcr=hyperflash_nvcr;
       end
     end
+    if(advance_operation(hyperflash_asp_op,$realtime)) begin
+      if(hyperflash_asp_protected) hyperflash_status_errors|=SR_PROGRAM_FAIL | SR_PROTECTION_FAIL;
+      else if(hyperflash_asp_failed) begin
+        hyperflash_status_errors|=SR_PROGRAM_FAIL;
+        hyperflash_embedded_error=1;
+      end else case(hyperflash_asp_operation)
+        ASP_PROGRAM_REGISTER: hyperflash_aspr=hyperflash_aspr_next;
+        ASP_PROGRAM_PASSWORD: begin
+          hyperflash_password[16*int'(hyperflash_password_word_index)+:16]&=hyperflash_password_word_value;
+          hyperflash_password_programmed[hyperflash_password_word_index]=1;
+          hyperflash_password_next++;
+        end
+        ASP_UNLOCK_PASSWORD: hyperflash_ppb_locked=0;
+        default: ;
+      endcase
+    end
     if(was_busy && !hyperflash_busy()) hyperflash_latch_interrupt(IRQ_READY);
   endfunction
 
@@ -483,6 +563,7 @@ interface hyperbus_responder_if  (
     flash_action_t action;
     protection_action_t protection_action;
     ecc_action_t ecc_action;
+    asp_action_t asp_action;
     interrupt_access_t irq_access;
     flash_sector_t sector;
     if(operation_busy(hyperflash_blank_op) || hyperflash_embedded_error) begin
@@ -497,10 +578,11 @@ interface hyperbus_responder_if  (
       end
     end else if(operation_busy(hyperflash_program_op) || operation_busy(hyperflash_erase_op) ||
        operation_busy(hyperflash_ppb_op) || operation_busy(hyperflash_nvcr_op) ||
-       hyperflash_program_op.phase==OP_SUSPENDED) begin
+       operation_busy(hyperflash_asp_op) || hyperflash_program_op.phase==OP_SUSPENDED) begin
       if(q.code || q.count!=1) return;
       if(q.address[10:0]==UNLOCK_FIRST[10:0] && q.data[0][7:0]===8'h70) action=CMD_STATUS;
       else if(operation_busy(hyperflash_ppb_op) || operation_busy(hyperflash_nvcr_op) ||
+              operation_busy(hyperflash_asp_op) ||
               (operation_busy(hyperflash_program_op) &&
                (hyperflash_program_locked || hyperflash_program_ecc_rejected || hyperflash_program_ssr)) ||
               (operation_busy(hyperflash_erase_op) && hyperflash_erase_locked)) action=CMD_INVALID;
@@ -520,6 +602,9 @@ interface hyperbus_responder_if  (
       hyperflash_protection.step=PROTECTION_IDLE;
       hyperflash_protection.combined_read=0;
       hyperflash_ecc.register_read=0;
+      hyperflash_asp.step=ASP_IDLE;
+      hyperflash_asp.supplied=0;
+      hyperflash_password_attempt=0;
       hyperflash_ssr.legacy_exit_pending=0;
       hyperflash_ssr.decode.unlock_step=0;
       if(hyperflash_ecc.space inside {ECC_VCR_LOAD,ECC_VCR_READ,FLASH_NVCR_LOAD,FLASH_NVCR_READ})
@@ -528,13 +613,56 @@ interface hyperbus_responder_if  (
     end else if(hyperflash_ssr.active) begin
       action=decode_ssr_command(hyperflash_ssr,hyperflash_program_cfg,q.address[31:0],
                                 q.data,hyperflash_sector_words,capacity_words,hyperflash_active_cr[9:8]);
-    end else if(hyperflash_irq_access==IRQ_NONE && hyperflash_ecc.space==ECC_ARRAY &&
+    end else if(!hyperflash_read_password_restricted() &&
+                hyperflash_irq_access==IRQ_NONE && hyperflash_ecc.space==ECC_ARRAY &&
                 hyperflash_protection.space==PROTECTION_ARRAY &&
                 enter_ssr(hyperflash_ssr,hyperflash_id,hyperflash_program_cfg,q.address[31:0],
                           q.data,hyperflash_sector_words,capacity_words,hyperflash_active_cr[9:8])) begin
       hyperflash_status_pending=0;
       return;
     end else begin
+      if(hyperflash_erase_op.phase!=OP_SUSPENDED && hyperflash_ecc.space==ECC_ARRAY &&
+         hyperflash_protection.space==PROTECTION_ARRAY && hyperflash_irq_access==IRQ_NONE) begin
+        asp_action=decode_asp_command(hyperflash_asp,hyperflash_id,hyperflash_program_cfg,
+            q.address[31:0],q.data,hyperflash_read_password_restricted());
+        if(asp_action!=ASP_OTHER) begin
+          hyperflash_status_pending=asp_action==ASP_READ_SR;
+          case(asp_action)
+            ASP_PROGRAM_REGISTER,ASP_PROGRAM_PASSWORD,ASP_UNLOCK_PASSWORD: begin
+              start_hyperflash_asp(asp_action,q.address[31:0],q.data[0][15:0]);
+              advance_hyperflash_operations();
+            end
+            ASP_PASSWORD_WORD: hyperflash_password_attempt[16*int'(q.address[1:0])+:16]=q.data[0][15:0];
+            ASP_CLEAR_SR: hyperflash_status_errors=0;
+            ASP_INVALID: begin
+              q.code[5]=1;
+              hyperflash_status_errors|=SR_PROGRAM_FAIL;
+              hyperflash_password_attempt=0;
+            end
+            default: if(hyperflash_asp.step==ASP_UNLOCK_COUNT || hyperflash_asp.space!=ASP_PASSWORD)
+              hyperflash_password_attempt=0;
+          endcase
+          return;
+        end
+      end
+      if(hyperflash_read_password_restricted()) begin
+        case(q.data[0][7:0])
+          8'haa,8'h55,8'h90,8'h98,8'h70,8'h71,8'hf0,8'hff: if(q.count!=1) begin
+            q.code[5]=1;
+            return;
+          end
+          8'h00: if(q.count!=1 || hyperflash_protection.space!=PROTECTION_PPB_LOCK ||
+                    hyperflash_protection.step!=PROTECTION_EXIT) begin
+            q.code[5]=1;
+            return;
+          end
+          default: begin
+            hyperflash_id.unlock_step=0;
+            q.code[5]=1;
+            return;
+          end
+        endcase
+      end
       if(hyperflash_erase_op.phase!=OP_SUSPENDED) begin
         if(hyperflash_protection.space==PROTECTION_ARRAY) begin
           irq_access=hyperflash_irq_access;
@@ -634,7 +762,11 @@ interface hyperbus_responder_if  (
     case(action)
       CMD_STATUS: hyperflash_status_pending=1;
       CMD_CLEAR,CMD_RESET: begin
-        if(action==CMD_RESET) hyperflash_ssr='0;
+        if(action==CMD_RESET) begin
+          hyperflash_ssr='0;
+          hyperflash_asp='0;
+          hyperflash_password_attempt=0;
+        end
         hyperflash_embedded_error=0;
         hyperflash_status_pending=0;
         hyperflash_status_errors=0;
@@ -683,7 +815,7 @@ interface hyperbus_responder_if  (
         end else begin
           hyperflash_program_locked=hyperflash_sector_locked(sector.protection_key);
         end
-        if(!hyperflash_program_ssr && hyperflash_ecc_detect_double) begin
+        if(!hyperflash_program_ssr && (hyperflash_ecc_detect_double || !hyperflash_aspr[9])) begin
           foreach(hyperflash_program_data[i]) begin
             bit [31:0] address;
             flash_storage_key_t base;
@@ -921,6 +1053,7 @@ interface hyperbus_responder_if  (
     wrap=wrap_words; use_hybrid=hybrid;
     if(hyperflash) begin
       wrap=hyperflash_read_wrap();
+      use_hybrid|=!hyperflash_aspr[11];
       if(wrap==32) use_hybrid=0;
     end
     if(hyperram128 && q.address[22]) begin
@@ -1136,7 +1269,7 @@ interface hyperbus_responder_if  (
             if(!status_read && !embedded_busy && !hyperflash_program_cfg.aborted &&
                !hyperflash_embedded_error && !hyperflash_id.active &&
                config_read==ECC_ARRAY && irq_read==IRQ_NONE && hyperflash_ecc.space==ECC_ARRAY &&
-               hyperflash_protection.space==PROTECTION_ARRAY &&
+               hyperflash_protection.space==PROTECTION_ARRAY && hyperflash_asp.space==ASP_ARRAY &&
                (ca[45] || hyperflash_read_wrap()==2*FLASH_READ_PAGE_WORDS)) begin
               flash_page_words=flash_first_page_words(q.address[31:0]);
               flash_page_pause_ck=flash_first_page_pause(q.address[31:0],access_latency);
@@ -1162,6 +1295,10 @@ interface hyperbus_responder_if  (
               q.rejected_address=effective; q.code[err]=1; wait(1'b0);
             end
             addr=effective[31:0];
+            if(hyperflash && hyperflash_read_password_restricted() && hyperflash_asp.space==ASP_ARRAY &&
+               !hyperflash_id.active && hyperflash_protection.space==PROTECTION_ARRAY)
+              addr=flash_boot_sector_base(capacity_words,hyperflash_sector_words,hyperflash_active_cr[8])+
+                   addr%hyperflash_sector_words;
             if(flash_page_pause_ck && q.data.size()==flash_page_words) begin
               repeat(flash_page_pause_ck) begin
                 @(ck); @(ck);
@@ -1187,6 +1324,15 @@ interface hyperbus_responder_if  (
             if(status_read) word_value=q.data.size() ? 'x : status_word;
             else if(embedded_busy ||
                     (hyperflash && (hyperflash_program_cfg.aborted || hyperflash_embedded_error))) word_value='x;
+            else if(hyperflash && hyperflash_asp.space==ASP_REGISTER)
+              word_value=(q.data.size() || hyperflash_read_password_restricted()) ? 'x : hyperflash_aspr;
+            else if(hyperflash && hyperflash_asp.space==ASP_PASSWORD)
+              word_value=(!hyperflash_password_mode() && addr<=3) ?
+                         hyperflash_password[16*int'(addr[1:0])+:16] : 'x;
+            else if(hyperflash && hyperflash_read_password_restricted() &&
+                    (config_read!=ECC_ARRAY || irq_read!=IRQ_NONE || hyperflash_ssr.active ||
+                     hyperflash_protection.space!=PROTECTION_ARRAY || hyperflash_ecc.space!=ECC_ARRAY))
+              word_value='x;
             else if(irq_read!=IRQ_NONE) begin
               case(irq_read)
                 IRQ_READ_ICR: word_value=q.data.size() ? 'x : hyperflash_icr;
@@ -1221,7 +1367,8 @@ interface hyperbus_responder_if  (
                 if(hyperflash_ecc_units.exists(ecc_base)) begin
                   ecc_unit=hyperflash_ecc_units[ecc_base];
                   ecc_array_data=|ecc_unit.fault;
-                  ecc_double=ecc_array_data && !ecc_unit.disabled && hyperflash_ecc_detect_double &&
+                  ecc_double=ecc_array_data && !ecc_unit.disabled &&
+                             (hyperflash_ecc_detect_double || !hyperflash_aspr[9]) &&
                              $countones(ecc_unit.fault)==2;
                   if(ecc_unit.disabled || $countones(ecc_unit.fault)>1)
                     word_value^=ecc_unit.fault.data_mask[16*int'(addr[2:0])+:16];
@@ -1315,7 +1462,8 @@ interface hyperbus_responder_if  (
                        hyperflash_sector_erase_time,hyperflash_chip_erase_time,hyperflash_program_suspend_time,
                        hyperflash_erase_suspend_time,hyperflash_ppb_program_time,hyperflash_ppb_erase_time,
                        hyperflash_protection_error_time,hyperflash_blank_check_time,
-                       hyperflash_nvcr_program_time,hyperflash_nvcr_erase_time,hyperflash_parameter_erase_time})))
+                       hyperflash_nvcr_program_time,hyperflash_nvcr_erase_time,hyperflash_parameter_erase_time,
+                       hyperflash_password_unlock_time})))
       $fatal(1,"Invalid HyperFlash ID-CFI profile");
     running=1;
     idle();
@@ -1344,7 +1492,7 @@ interface hyperbus_responder_if  (
         hyperflash_ppb_op.phase=OP_IDLE;
         hyperflash_protection='0;
         hyperflash_dyb.delete();
-        hyperflash_ppb_locked=0;
+        reset_hyperflash_asp();
         reset_hyperflash_ecc();
         reset_hyperflash_config();
         reset_hyperflash_interrupts(0);

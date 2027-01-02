@@ -252,6 +252,30 @@ class hyperbus_hyperflash_ssr_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_ssr_cmd) hyperbus_hyperflash_ssr_seq;
 
+class hyperbus_hyperflash_asp_cmd extends hyperbus_service_item;
+  typedef hyperflash_pkg::asp_request_t request_t;
+  request_t p_request=hyperflash_pkg::READ_ASPR;
+  logic [15:0] p_asp_value=hyperflash_pkg::ASPR_RESET,p_asp_result,p_flash_status;
+  logic [63:0] p_password,p_password_result;
+  int unsigned p_read_latency=16,p_polls=4096;
+  `uvm_object_utils_begin(hyperbus_hyperflash_asp_cmd)
+    `uvm_field_enum(request_t,p_request,UVM_DEFAULT)
+    `uvm_field_int(p_asp_value,UVM_DEFAULT)
+    `uvm_field_int(p_asp_result,UVM_DEFAULT)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_password,UVM_DEFAULT | UVM_NOPRINT | UVM_NORECORD)
+    `uvm_field_int(p_password_result,UVM_DEFAULT | UVM_NOPRINT | UVM_NORECORD)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_asp_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_asp_access(p_request,p_asp_value,p_password,p_read_latency,p_polls,
+                              p_asp_result,p_flash_status,p_password_result,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_asp_cmd) hyperbus_hyperflash_asp_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;
