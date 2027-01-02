@@ -18,6 +18,7 @@ class hyperbus_cfg extends uvm_object;
   bit monitor_hybrid,monitor_hyperram64,monitor_hyperram128;
   int unsigned monitor_hyperflash_sector_words;
   bit monitor_hyperflash_use_config_timing;
+  bit monitor_hyperflash_rsto;
   logic [15:0] monitor_hyperflash_boot_nvcr=hyperflash_pkg::ECC_VCR_RESET;
   time monitor_max_cs=0;
   bit monitor_use_rwds;

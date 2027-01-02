@@ -170,13 +170,13 @@ package hyperflash_pkg;
     READ_PPB_LOCK, LOCK_PPB, READ_SECTOR_PROTECTION
   } protection_request_t;
   typedef enum bit [2:0] {ECC_ARRAY, ECC_STATUS, ECC_VCR_READ, ECC_VCR_LOAD,
-                          FLASH_NVCR_READ, FLASH_NVCR_LOAD} ecc_space_t;
+                          FLASH_NVCR_READ, FLASH_NVCR_LOAD, FLASH_PORTIME_READ, FLASH_PORTIME_LOAD} ecc_space_t;
   typedef struct packed {
     ecc_space_t space;
     bit register_read;
   } ecc_state_t;
   typedef enum {ECC_OTHER, ECC_HANDLED, ECC_INVALID, ECC_EXIT, ECC_CLEAR_COUNTER,
-                ECC_LOAD_VCR, FLASH_LOAD_NVCR, FLASH_ERASE_NVCR} ecc_action_t;
+                ECC_LOAD_VCR, FLASH_LOAD_NVCR, FLASH_ERASE_NVCR, FLASH_LOAD_PORTIME} ecc_action_t;
   typedef enum {READ_VCR, LOAD_VCR, READ_NVCR, PROGRAM_NVCR, ERASE_NVCR} config_request_t;
   typedef struct packed {
     bit [127:0] data_mask;
@@ -239,6 +239,13 @@ package hyperflash_pkg;
   localparam time FLASH_DPD_ENTRY_TIME=10us, FLASH_DPD_EXIT_TIME=300us,
                   FLASH_DPD_CS_MIN=25ns, FLASH_RESET_PULSE_MIN=200ns,
                   FLASH_RESET_TO_ACCESS=30us, FLASH_RESET_HIGH_TO_CS=150ns;
+  localparam time FLASH_COLD_POR_TIME=300us, FLASH_POR_CLOCK_DEFAULT=33us;
+  localparam bit [15:0] FLASH_PORTIME_ERASED=16'hffff;
+
+  function automatic realtime flash_por_hold_time(input bit [15:0] portime,input time por_clock);
+    if(portime==FLASH_PORTIME_ERASED) return FLASH_COLD_POR_TIME;
+    return FLASH_COLD_POR_TIME+(realtime'(portime)+1.0)*por_clock;
+  endfunction
 
   function automatic flash_dpd_phase_t flash_dpd_phase_at(input flash_dpd_phase_t phase,
       input realtime deadline,now);
@@ -433,6 +440,8 @@ package hyperflash_pkg;
         8'h38: ecc.space=ECC_VCR_LOAD;
         8'hc6: ecc.space=FLASH_NVCR_READ;
         8'h39: ecc.space=FLASH_NVCR_LOAD;
+        8'h3c: ecc.space=FLASH_PORTIME_READ;
+        8'h34: ecc.space=FLASH_PORTIME_LOAD;
         8'hc8: begin id.unlock_step=0; return FLASH_ERASE_NVCR; end
         default: return ECC_OTHER;
       endcase
@@ -447,6 +456,10 @@ package hyperflash_pkg;
     if(ecc.space==FLASH_NVCR_LOAD) begin
       ecc='0;
       return FLASH_LOAD_NVCR;
+    end
+    if(ecc.space==FLASH_PORTIME_LOAD) begin
+      ecc='0;
+      return FLASH_LOAD_PORTIME;
     end
     command=words[0][7:0];
     if(command===8'hf0) begin
@@ -765,6 +778,7 @@ interface hyperbus_if(input logic clk, rst_n);
   logic rwds_oe;
   wire [7:0] dq_in;
   wire rwds_in;
+  wire hyperflash_rsto_in;
   modport peer(input cs_n, ck, dq_out, dq_oe, rwds_out, rwds_oe, output dq_in, rwds_in);
   task automatic tick(); @(negedge clk); endtask
   task automatic sample_edge(); @(posedge clk); endtask
@@ -792,7 +806,7 @@ interface hyperbus_if(input logic clk, rst_n);
   endtask
   clocking mon @(posedge clk);
     default input #1step;
-    input rst_n, cs_n, ck, dq_out, dq_oe, rwds_out, rwds_oe, dq_in, rwds_in;
+    input rst_n, cs_n, ck, dq_out, dq_oe, rwds_out, rwds_oe, dq_in, rwds_in, hyperflash_rsto_in;
   endclocking
   hyperbus_checker u_checker (.*);
   `include "hyperbus_block.svh"

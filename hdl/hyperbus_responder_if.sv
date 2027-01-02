@@ -109,6 +109,12 @@ interface hyperbus_responder_if  (
   logic [15:0] fill_value='1;
   bit hyperram64,hyperram128,deep_sleep,array_invalid,hybrid_recovery;
   bit hyperflash;
+  bit hyperflash_power_good=1,hyperflash_por_on_serve,hyperflash_por_active;
+  wire hyperflash_rsto_n;
+  bit [15:0] hyperflash_portime=FLASH_PORTIME_ERASED,hyperflash_portime_next;
+  bit hyperflash_portime_written;
+  embedded_operation_t hyperflash_portime_op;
+  time hyperflash_por_clock=FLASH_POR_CLOCK_DEFAULT,hyperflash_portime_program_time=500us;
   flash_dpd_phase_t hyperflash_dpd_phase=FLASH_DPD_IDLE;
   realtime hyperflash_dpd_deadline;
   int unsigned hyperflash_sector_words;
@@ -190,7 +196,9 @@ interface hyperbus_responder_if  (
   logic [15:0] hyperflash_status_errors=0;
   logic [15:0] hyperflash_program_data[$];
 
-  assign hyperflash_int_n=(hyperflash && rst_n===1 && hyperflash_dpd_phase==FLASH_DPD_IDLE && !hyperflash_icr[15] &&
+  assign hyperflash_rsto_n=(hyperflash && hyperflash_power_good && hyperflash_por_active) ? 1'b0 : 1'bz;
+  assign hyperflash_int_n=(hyperflash && hyperflash_power_good && !hyperflash_por_active &&
+                          rst_n===1 && hyperflash_dpd_phase==FLASH_DPD_IDLE && !hyperflash_icr[15] &&
                           (|(IRQ_EVENT_MASK & ~hyperflash_icr & ~hyperflash_isr))) ? 1'b0 : 1'bz;
 
   function automatic void hyperflash_latch_interrupt(input bit [15:0] source_mask);
@@ -213,6 +221,9 @@ interface hyperbus_responder_if  (
     mapped=1; hyperflash=1;
     capacity_words=words;
     hyperflash_sector_words=sector_words;
+    hyperflash_portime=FLASH_PORTIME_ERASED;
+    hyperflash_portime_written=0;
+    hyperflash_portime_op.phase=OP_IDLE;
     hyperflash_dpd_phase=FLASH_DPD_IDLE;
     hyperflash_dpd_deadline=0;
     hyperflash_id_image=id_cfi_image;
@@ -258,6 +269,10 @@ interface hyperbus_responder_if  (
     if(running || !hyperflash || $isunknown(bench_id)) return 0;
     for(int i=0;i<SSR_ID_WORDS;i++) hyperflash_ssr_words[i]=bench_id[16*i+:16];
     return 1;
+  endfunction
+
+  function automatic void set_hyperflash_power_good(input bit power_good);
+    hyperflash_power_good=power_good;
   endfunction
 
   function automatic bit hyperflash_password_mode();
@@ -571,7 +586,8 @@ interface hyperbus_responder_if  (
     return operation_busy(hyperflash_program_op) || operation_busy(hyperflash_erase_op) ||
            operation_busy(hyperflash_ppb_op) || operation_busy(hyperflash_blank_op) ||
            operation_busy(hyperflash_nvcr_op) || operation_busy(hyperflash_asp_op) ||
-           operation_busy(hyperflash_ees_op) || operation_busy(hyperflash_crc_op);
+           operation_busy(hyperflash_ees_op) || operation_busy(hyperflash_crc_op) ||
+           operation_busy(hyperflash_portime_op);
   endfunction
 
   function automatic void advance_hyperflash_operations();
@@ -580,6 +596,13 @@ interface hyperbus_responder_if  (
     if(advance_operation(hyperflash_crc_op,$realtime)) hyperflash_crc_result=calculate_hyperflash_crc();
     if(advance_operation(hyperflash_ees_op,$realtime) && hyperflash_ees_result)
       hyperflash_status_errors|=SR_ERASE_COMPLETE;
+    if(advance_operation(hyperflash_portime_op,$realtime)) begin
+      if(hyperflash_portime_written) hyperflash_status_errors|=SR_PROGRAM_FAIL | SR_PROTECTION_FAIL;
+      else begin
+        hyperflash_portime=hyperflash_portime_next;
+        hyperflash_portime_written=1;
+      end
+    end
     if(advance_operation(hyperflash_blank_op,$realtime) && hyperflash_blank_non_erased) begin
       hyperflash_status_errors|=SR_ERASE_FAIL;
       hyperflash_embedded_error=1;
@@ -678,7 +701,9 @@ interface hyperbus_responder_if  (
     if(was_busy && !hyperflash_busy()) hyperflash_latch_interrupt(IRQ_READY);
   endfunction
 
-  always @(posedge clk) if(rst_n===1 && hyperflash) advance_hyperflash_operations();
+  always @(posedge clk)
+    if(rst_n===1 && hyperflash && hyperflash_power_good && !hyperflash_por_active)
+      advance_hyperflash_operations();
 
   function automatic void accept_hyperflash_crc_write(input packet q);
     crc_action_t action;
@@ -762,11 +787,12 @@ interface hyperbus_responder_if  (
       end
     end else if(operation_busy(hyperflash_program_op) || operation_busy(hyperflash_erase_op) ||
        operation_busy(hyperflash_ppb_op) || operation_busy(hyperflash_nvcr_op) ||
-       operation_busy(hyperflash_asp_op) || hyperflash_program_op.phase==OP_SUSPENDED) begin
+       operation_busy(hyperflash_asp_op) || operation_busy(hyperflash_portime_op) ||
+       hyperflash_program_op.phase==OP_SUSPENDED) begin
       if(q.code || q.count!=1) return;
       if(q.address[10:0]==UNLOCK_FIRST[10:0] && q.data[0][7:0]===8'h70) action=CMD_STATUS;
       else if(operation_busy(hyperflash_ppb_op) || operation_busy(hyperflash_nvcr_op) ||
-              operation_busy(hyperflash_asp_op) ||
+              operation_busy(hyperflash_asp_op) || operation_busy(hyperflash_portime_op) ||
               (operation_busy(hyperflash_program_op) &&
                (hyperflash_program_locked || hyperflash_program_ecc_rejected || hyperflash_program_ssr)) ||
               (operation_busy(hyperflash_erase_op) && hyperflash_erase_locked)) action=CMD_INVALID;
@@ -791,7 +817,8 @@ interface hyperbus_responder_if  (
       hyperflash_password_attempt=0;
       hyperflash_ssr.legacy_exit_pending=0;
       hyperflash_ssr.decode.unlock_step=0;
-      if(hyperflash_ecc.space inside {ECC_VCR_LOAD,ECC_VCR_READ,FLASH_NVCR_LOAD,FLASH_NVCR_READ})
+      if(hyperflash_ecc.space inside {ECC_VCR_LOAD,ECC_VCR_READ,FLASH_NVCR_LOAD,FLASH_NVCR_READ,
+                                     FLASH_PORTIME_READ,FLASH_PORTIME_LOAD})
         hyperflash_ecc='0;
       action=abort_program_sequence(hyperflash_program_cfg);
     end else if(hyperflash_ssr.active) begin
@@ -908,6 +935,17 @@ interface hyperbus_responder_if  (
               FLASH_LOAD_NVCR,FLASH_ERASE_NVCR: begin
                 start_hyperflash_nvcr(ecc_action==FLASH_ERASE_NVCR,q.data[0][15:0]);
                 advance_hyperflash_operations();
+              end
+              FLASH_LOAD_PORTIME: begin
+                if($isunknown(q.data[0][15:0])) q.code[5]=1;
+                else begin
+                  hyperflash_portime_next=q.data[0][15:0];
+                  hyperflash_status_errors&=~(SR_PROGRAM_FAIL | SR_PROTECTION_FAIL);
+                  hyperflash_portime_op.phase=OP_RUNNING;
+                  hyperflash_portime_op.completion_time=$realtime+(hyperflash_portime_written ?
+                      hyperflash_protection_error_time : hyperflash_portime_program_time);
+                  advance_hyperflash_operations();
+                end
               end
               ECC_INVALID: q.code[5]=1;
               default: ;
@@ -1321,6 +1359,7 @@ interface hyperbus_responder_if  (
     hyperflash_erase_op.phase=OP_IDLE;
     hyperflash_blank_op.phase=OP_IDLE;
     hyperflash_ees_op.phase=OP_IDLE;
+    hyperflash_portime_op.phase=OP_IDLE;
     hyperflash_embedded_error=0;
     hyperflash_ppb_op.phase=OP_IDLE;
     hyperflash_protection='0;
@@ -1506,7 +1545,7 @@ interface hyperbus_responder_if  (
             advance_hyperflash_operations();
             status_read=hyperflash_status_pending;
             hyperflash_status_pending=0;
-            if(hyperflash_ecc.space inside {ECC_VCR_READ,FLASH_NVCR_READ}) begin
+            if(hyperflash_ecc.space inside {ECC_VCR_READ,FLASH_NVCR_READ,FLASH_PORTIME_READ}) begin
               config_read=hyperflash_ecc.space;
               hyperflash_ecc='0;
             end
@@ -1607,13 +1646,21 @@ interface hyperbus_responder_if  (
                 default: word_value='x;
               endcase
             end
-            else if(config_read!=ECC_ARRAY)
-              word_value=q.data.size() ? 'x : (config_read==ECC_VCR_READ ? hyperflash_vcr : hyperflash_nvcr);
+            else if(config_read!=ECC_ARRAY) begin
+              word_value='x;
+              if(!q.data.size()) case(config_read)
+                ECC_VCR_READ: word_value=hyperflash_vcr;
+                FLASH_NVCR_READ: word_value=hyperflash_nvcr;
+                FLASH_PORTIME_READ: word_value=hyperflash_portime;
+                default: ;
+              endcase
+            end
             else if(hyperflash && hyperflash_ecc.space==ECC_STATUS) begin
               word_value='x;
               ecc_status_word=q.data.size()==0;
             end
-            else if(hyperflash && (hyperflash_ecc.space inside {ECC_VCR_LOAD,FLASH_NVCR_LOAD})) word_value='x;
+            else if(hyperflash && (hyperflash_ecc.space inside {ECC_VCR_LOAD,FLASH_NVCR_LOAD,FLASH_PORTIME_LOAD}))
+              word_value='x;
             else if(hyperflash && hyperflash_protection.space!=PROTECTION_ARRAY) begin
               word_value=q.data.size() ? 'x : hyperflash_protection_value(addr);
               hyperflash_protection.combined_read=0;
@@ -1720,6 +1767,53 @@ interface hyperbus_responder_if  (
     idle(); notify_request(q);
   endtask
 
+  task automatic run_hyperflash_cold_por();
+    realtime reset_started_at,reset_ready_at,ready_at;
+    bit reset_low;
+    reset_hyperflash_volatile(1);
+    hyperflash_dpd_phase=FLASH_DPD_IDLE;
+    hyperflash_dpd_deadline=0;
+    reset_low=rst_n===0;
+    reset_started_at=$realtime;
+    reset_ready_at=0;
+    hyperflash_por_active=1;
+    fork begin
+      fork
+        begin
+          #(flash_por_hold_time(hyperflash_portime,hyperflash_por_clock));
+          ready_at=reset_low ? reset_started_at+FLASH_RESET_TO_ACCESS : reset_ready_at;
+          while(ready_at>$realtime) begin
+            #(ready_at-$realtime);
+            ready_at=reset_low ? reset_started_at+FLASH_RESET_TO_ACCESS : reset_ready_at;
+          end
+        end
+        forever begin
+          @(rst_n);
+          if(rst_n===0 && !reset_low) begin
+            reset_low=1;
+            reset_started_at=$realtime;
+          end else if(rst_n===1 && reset_low) begin
+            reset_low=0;
+            if($realtime-reset_started_at>=FLASH_RESET_PULSE_MIN) begin
+              reset_ready_at=reset_started_at+FLASH_RESET_TO_ACCESS;
+              if(reset_ready_at<$realtime+FLASH_RESET_HIGH_TO_CS)
+                reset_ready_at=$realtime+FLASH_RESET_HIGH_TO_CS;
+            end
+          end
+        end
+        wait(!hyperflash_power_good);
+      join_any
+      disable fork;
+    end join
+    hyperflash_por_active=0;
+    if(hyperflash_power_good) begin
+      bit wait_reset_release;
+      wait_reset_release=rst_n!==1;
+      wait((cs_n===1 && rst_n===1) || !hyperflash_power_good);
+      if(wait_reset_release && hyperflash_power_good) #(FLASH_RESET_HIGH_TO_CS);
+    end
+  endtask
+
   task automatic serve();
     packet reset_event;
     if(running) $fatal(1,"Responder already active");
@@ -1733,18 +1827,26 @@ interface hyperbus_responder_if  (
                        hyperflash_nvcr_program_time,hyperflash_nvcr_erase_time,hyperflash_parameter_erase_time,
                        hyperflash_password_unlock_time,hyperflash_ees_time,hyperflash_crc_setup_time,
                        hyperflash_crc_word_time,hyperflash_crc_suspend_time,hyperflash_crc_resume_time,
-                       hyperflash_crc_resuspend_gap})))
+                       hyperflash_crc_resuspend_gap,hyperflash_portime_program_time,hyperflash_por_clock}) ||
+                     !(hyperflash_por_clock inside {[25us:42us]})))
       $fatal(1,"Invalid HyperFlash ID-CFI profile");
     running=1;
     idle();
+    if(hyperflash && hyperflash_power_good && hyperflash_por_on_serve) run_hyperflash_cold_por();
     forever begin
-      wait(rst_n===1);
+      if(hyperflash && !hyperflash_power_good) begin
+        wait(hyperflash_power_good);
+        run_hyperflash_cold_por();
+        continue;
+      end
+      wait(rst_n===1 || (hyperflash && !hyperflash_power_good));
+      if(hyperflash && !hyperflash_power_good) continue;
       if(hyperram64 && (refresh_busy_duration_ns>0.0 ||
                        (hyperram128 && upper_refresh_busy_duration_ns>0.0)))
         restart_refresh(ready_ns>$realtime?ready_ns:$realtime);
       fork
         begin forever respond(); end
-        wait(rst_n!==1);
+        wait(rst_n!==1 || (hyperflash && !hyperflash_power_good));
       join_any
       disable fork;
       idle();
@@ -1757,10 +1859,11 @@ interface hyperbus_responder_if  (
         reset_started_at=$realtime;
         interrupted_phase=flash_dpd_phase_at(hyperflash_dpd_phase,hyperflash_dpd_deadline,reset_started_at);
         reset_asserted=rst_n===0;
-        if(interrupted_phase==FLASH_DPD_IDLE) reset_hyperflash_volatile(0);
+        if(!hyperflash_power_good) reset_hyperflash_volatile(1);
+        else if(interrupted_phase==FLASH_DPD_IDLE) reset_hyperflash_volatile(0);
         else begin
-          wait(rst_n===1);
-          if(reset_asserted && $realtime-reset_started_at>=FLASH_RESET_PULSE_MIN) begin
+          wait(rst_n===1 || !hyperflash_power_good);
+          if(hyperflash_power_good && reset_asserted && $realtime-reset_started_at>=FLASH_RESET_PULSE_MIN) begin
             reset_hyperflash_volatile(interrupted_phase!=FLASH_DPD_ENTRY);
             hyperflash_dpd_phase=FLASH_DPD_RECOVERY;
             hyperflash_dpd_deadline=$realtime+flash_dpd_reset_recovery(

@@ -374,6 +374,35 @@ task automatic hyperflash_wait_asp_update(input int unsigned read_latency,polls,
   else if(!status && (flash_status & (SR_PROGRAM_FAIL | SR_PROTECTION_FAIL))) status=6;
 endtask
 
+task automatic hyperflash_portime_access(input bit write_enable,input logic [15:0] value,
+    input int unsigned read_latency,polls,output logic [15:0] result,flash_status,
+    output int unsigned status);
+  import hyperflash_pkg::*;
+  localparam bit [15:0] SUSPEND_MASK=SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND | SR_CRC_SUSPEND;
+  localparam bit [15:0] FAIL_MASK=SR_PROGRAM_FAIL | SR_PROTECTION_FAIL;
+  status=1; result='x; flash_status='x;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({read_latency,polls}) ||
+     read_latency<3 || !polls || (write_enable && $isunknown(value))) return;
+  hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+  if($isunknown(flash_status & SUSPEND_MASK)) begin status=4; return; end
+  if(flash_status & SUSPEND_MASK) begin status=6; return; end
+  if(write_enable) begin
+    hyperflash_command(UNLOCK_FIRST,16'h0071,status); if(status) return;
+    hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+    hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+    hyperflash_command(UNLOCK_FIRST,16'h0034,status); if(status) return;
+    hyperflash_command(0,value,status); if(status) return;
+    hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+    if($isunknown(flash_status & FAIL_MASK)) begin status=4; return; end
+    if(flash_status & FAIL_MASK) begin status=6; return; end
+  end
+  hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+  hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+  hyperflash_command(UNLOCK_FIRST,16'h003c,status); if(status) return;
+  hyperflash_read_word(0,read_latency,result,status);
+  if(!status && ($isunknown(result) || (write_enable && result!==value))) status=4;
+endtask
+
 task automatic hyperflash_deep_power_down(input bit enter,input int unsigned read_latency,polls,
     output int unsigned status);
   import hyperflash_pkg::*;

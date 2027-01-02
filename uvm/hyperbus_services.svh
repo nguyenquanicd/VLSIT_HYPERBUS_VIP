@@ -334,6 +334,25 @@ class hyperbus_hyperflash_dpd_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_dpd_cmd) hyperbus_hyperflash_dpd_seq;
 
+class hyperbus_hyperflash_portime_cmd extends hyperbus_service_item;
+  bit p_write;
+  logic [15:0] p_value=hyperflash_pkg::FLASH_PORTIME_ERASED,p_result,p_flash_status;
+  int unsigned p_read_latency=16,p_polls=4096;
+  `uvm_object_utils_begin(hyperbus_hyperflash_portime_cmd)
+    `uvm_field_int(p_write,UVM_DEFAULT)
+    `uvm_field_int(p_value,UVM_DEFAULT)
+    `uvm_field_int(p_result,UVM_DEFAULT)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_portime_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_portime_access(p_write,p_value,p_read_latency,p_polls,p_result,p_flash_status,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_portime_cmd) hyperbus_hyperflash_portime_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;

@@ -25,6 +25,8 @@ class hyperbus_transfer extends uvm_sequence_item;
   hyperflash_pkg::crc_action_t hyperflash_crc_command=hyperflash_pkg::CRC_NONE;
   bit hyperflash_crc_active,hyperflash_crc_result_read;
   hyperflash_pkg::flash_dpd_event_t hyperflash_dpd_event=hyperflash_pkg::FLASH_DPD_NO_EVENT;
+  bit hyperflash_cold_por;
+  time hyperflash_rsto_low_time=0;
   hyperflash_pkg::ecc_space_t hyperflash_ecc_space;
   bit hyperflash_ecc_register_read;
   bit hyperflash_nvcr_erase;
@@ -66,6 +68,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     hyperflash_crc_active=source.hyperflash_crc_active;
     hyperflash_crc_result_read=source.hyperflash_crc_result_read;
     hyperflash_dpd_event=source.hyperflash_dpd_event;
+    hyperflash_cold_por=source.hyperflash_cold_por;
+    hyperflash_rsto_low_time=source.hyperflash_rsto_low_time;
     hyperflash_ecc_space=source.hyperflash_ecc_space;
     hyperflash_ecc_register_read=source.hyperflash_ecc_register_read;
     hyperflash_nvcr_erase=source.hyperflash_nvcr_erase;
@@ -117,6 +121,7 @@ class hyperbus_transfer extends uvm_sequence_item;
        hyperflash_crc_active!=other.hyperflash_crc_active ||
        hyperflash_crc_result_read!=other.hyperflash_crc_result_read ||
        hyperflash_dpd_event!=other.hyperflash_dpd_event ||
+       hyperflash_cold_por!=other.hyperflash_cold_por || hyperflash_rsto_low_time!=other.hyperflash_rsto_low_time ||
        hyperflash_ecc_space!=other.hyperflash_ecc_space ||
        hyperflash_ecc_register_read!=other.hyperflash_ecc_register_read ||
        hyperflash_nvcr_erase!=other.hyperflash_nvcr_erase ||
@@ -180,6 +185,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("hyperflash_crc_active",hyperflash_crc_active,1,UVM_BIN);
     recorder.record_field("hyperflash_crc_result_read",hyperflash_crc_result_read,1,UVM_BIN);
     recorder.record_field("hyperflash_dpd_event",hyperflash_dpd_event,3,UVM_DEC);
+    recorder.record_field("hyperflash_cold_por",hyperflash_cold_por,1,UVM_BIN);
+    recorder.record_field("hyperflash_rsto_low_time",hyperflash_rsto_low_time,64,UVM_TIME);
     recorder.record_field("hyperflash_ecc_space",hyperflash_ecc_space,3,UVM_DEC);
     recorder.record_field("hyperflash_ecc_register_read",hyperflash_ecc_register_read,1,UVM_BIN);
     recorder.record_field("hyperflash_nvcr_erase",hyperflash_nvcr_erase,1,UVM_BIN);
@@ -276,6 +283,8 @@ class hyperbus_monitor extends uvm_monitor;
     forever begin
       @(cfg.vif.mon);
       cycle_count++;
+      if(cfg.monitor_hyperflash_sector_words && cfg.monitor_hyperflash_rsto &&
+         observe_hyperflash_por(cfg.vif.mon.hyperflash_rsto_in,cfg.vif.mon.cs_n)) continue;
       if(cfg.vif.mon.rst_n!==1) begin
         if(!in_reset) begin
           observed_dpd_reset_phase=hyperflash_pkg::flash_dpd_phase_at(
@@ -344,6 +353,8 @@ class hyperbus_monitor extends uvm_monitor;
   hyperflash_pkg::flash_dpd_phase_t observed_dpd_reset_phase;
   realtime observed_dpd_deadline,observed_dpd_reset_begin,observed_dpd_select_begin;
   bit observed_dpd_reset_asserted,observed_dpd_select;
+  bit observed_cold_por;
+  time observed_rsto_start;
   logic [15:0] observed_hyperflash_nvcr,observed_hyperflash_active_cr;
   bit observed_hyperflash_config_timing,observed_hyperflash_nvcr_updated;
   bit data_ck_low;
@@ -359,6 +370,32 @@ class hyperbus_monitor extends uvm_monitor;
     observed_hyperflash_ppb_locked=observed_hyperflash_aspr[2:1]==2'b01;
     observed_hyperflash_active_cr=observed_hyperflash_nvcr;
     if(observed_hyperflash_nvcr_updated) observed_hyperflash_config_timing=1;
+  endfunction
+
+  function bit observe_hyperflash_por(input logic reset_out_n,chip_select_n);
+    if(reset_out_n===0) begin
+      if(!observed_cold_por) begin
+        terminate_partial(1);
+        observed_cold_por=1;
+        observed_rsto_start=$time;
+        observed_dpd_phase=hyperflash_pkg::FLASH_DPD_IDLE;
+        observed_dpd_select=0;
+      end
+      return 1;
+    end
+    if(observed_cold_por && reset_out_n===1) begin
+      transfer_t event_frame;
+      observed_cold_por=0;
+      in_reset=0;
+      restore_observed_hyperflash_boot();
+      wait_for_cs_high=chip_select_n!==1;
+      event_frame=begin_transfer("hyperflash_cold_por");
+      event_frame.started=observed_rsto_start;
+      event_frame.hyperflash_cold_por=1;
+      event_frame.hyperflash_rsto_low_time=$time-observed_rsto_start;
+      publish(event_frame);
+    end
+    return observed_cold_por;
   endfunction
   function int unsigned observed_flash_latency();
     int unsigned configured_latency;
@@ -777,7 +814,8 @@ class hyperbus_monitor extends uvm_monitor;
               observed_hyperflash_ssr.legacy_exit_pending=0;
               observed_hyperflash_ssr.decode.unlock_step=0;
               if(observed_hyperflash_ecc.space inside {hyperflash_pkg::ECC_VCR_LOAD,hyperflash_pkg::ECC_VCR_READ,
-                  hyperflash_pkg::FLASH_NVCR_LOAD,hyperflash_pkg::FLASH_NVCR_READ})
+                  hyperflash_pkg::FLASH_NVCR_LOAD,hyperflash_pkg::FLASH_NVCR_READ,
+                  hyperflash_pkg::FLASH_PORTIME_LOAD,hyperflash_pkg::FLASH_PORTIME_READ})
                 observed_hyperflash_ecc='0;
             end else if(observe_hyperflash_crc_write(action)) begin
               if(action!=hyperflash_pkg::CMD_STATUS) observed_hyperflash_status_pending=0;
@@ -903,7 +941,8 @@ class hyperbus_monitor extends uvm_monitor;
               observed_hyperflash_nvcr_updated|=observed_hyperflash_nvcr!=frame.words[0][15:0];
               observed_hyperflash_nvcr=frame.words[0][15:0];
             end
-            if(observed_hyperflash_ecc.space inside {hyperflash_pkg::ECC_VCR_READ,hyperflash_pkg::FLASH_NVCR_READ})
+            if(observed_hyperflash_ecc.space inside {hyperflash_pkg::ECC_VCR_READ,hyperflash_pkg::FLASH_NVCR_READ,
+                                                   hyperflash_pkg::FLASH_PORTIME_READ})
               observed_hyperflash_ecc='0;
             if(observed_hyperflash_asp.space==hyperflash_pkg::ASP_REGISTER && !frame.malformed &&
                !$isunknown(frame.words[0][15:0] & hyperflash_pkg::ASPR_WRITABLE))
