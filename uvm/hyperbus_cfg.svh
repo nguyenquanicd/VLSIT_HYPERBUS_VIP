@@ -19,6 +19,7 @@ class hyperbus_cfg extends uvm_object;
   int unsigned monitor_hyperflash_sector_words;
   bit monitor_hyperflash_use_config_timing;
   bit monitor_hyperflash_rsto;
+  bit monitor_hyperflash_dcars,monitor_hyperflash_dcars_differential;
   logic [15:0] monitor_hyperflash_boot_nvcr=hyperflash_pkg::ECC_VCR_RESET;
   time monitor_max_cs=0;
   bit monitor_use_rwds;
@@ -30,6 +31,7 @@ class hyperbus_cfg extends uvm_object;
       `uvm_fatal("HYPERBUS_TIMING","Negative monitor DQ sampling delay")
     if(vif==null || !max_cycles || !(mode inside {UVM_ACTIVE,UVM_PASSIVE})
        || monitor_active_clock_stop_ns<0.0 || monitor_latency<3 || !(monitor_wrap_words inside {8,16,32,64})
+       || (monitor_hyperflash_dcars && (!monitor_hyperflash_sector_words || !monitor_use_rwds))
        || (monitor_hyperflash_sector_words && (monitor_hyperram64 || monitor_hyperram128 ||
            monitor_hyperflash_sector_words<2048 ||
            (monitor_hyperflash_sector_words & (monitor_hyperflash_sector_words-1)) ||

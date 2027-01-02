@@ -779,12 +779,23 @@ interface hyperbus_if(input logic clk, rst_n);
   wire [7:0] dq_in;
   wire rwds_in;
   wire hyperflash_rsto_in;
+  wire hyperflash_psc_out,hyperflash_psc_n_out;
+  wire hyperflash_psc_in,hyperflash_psc_n_in;
+  bit hyperflash_dcars_enabled,hyperflash_psc_selected;
+  realtime hyperflash_psc_phase_ns,hyperflash_psc_active_phase_ns;
+  logic hyperflash_psc_shifted=0;
+  assign hyperflash_psc_out=(rst_n===1 && cs_n===0 && hyperflash_psc_selected)
+                            ? hyperflash_psc_shifted : 1'b0;
+  assign hyperflash_psc_n_out=~hyperflash_psc_out;
+  always @(ck) if(hyperflash_psc_selected)
+    hyperflash_psc_shifted <= #(hyperflash_psc_active_phase_ns) ck;
   modport peer(input cs_n, ck, dq_out, dq_oe, rwds_out, rwds_oe, output dq_in, rwds_in);
   task automatic tick(); @(negedge clk); endtask
   task automatic sample_edge(); @(posedge clk); endtask
 
   task automatic idle();
     cs_n=1; ck='0; dq_out='0; dq_oe='0; rwds_out='0; rwds_oe='0;
+    hyperflash_psc_selected=0;
   endtask
   task automatic transfer(
     input bit [47:0] ca,

@@ -26,6 +26,8 @@ class hyperbus_transfer extends uvm_sequence_item;
   bit hyperflash_crc_active,hyperflash_crc_result_read;
   hyperflash_pkg::flash_dpd_event_t hyperflash_dpd_event=hyperflash_pkg::FLASH_DPD_NO_EVENT;
   bit hyperflash_cold_por;
+  bit hyperflash_dcars_read,hyperflash_dcars_phase_error;
+  longint unsigned hyperflash_psc_to_rwds_min_ps=0,hyperflash_psc_to_rwds_max_ps=0;
   time hyperflash_rsto_low_time=0;
   hyperflash_pkg::ecc_space_t hyperflash_ecc_space;
   bit hyperflash_ecc_register_read;
@@ -69,6 +71,10 @@ class hyperbus_transfer extends uvm_sequence_item;
     hyperflash_crc_result_read=source.hyperflash_crc_result_read;
     hyperflash_dpd_event=source.hyperflash_dpd_event;
     hyperflash_cold_por=source.hyperflash_cold_por;
+    hyperflash_dcars_read=source.hyperflash_dcars_read;
+    hyperflash_dcars_phase_error=source.hyperflash_dcars_phase_error;
+    hyperflash_psc_to_rwds_min_ps=source.hyperflash_psc_to_rwds_min_ps;
+    hyperflash_psc_to_rwds_max_ps=source.hyperflash_psc_to_rwds_max_ps;
     hyperflash_rsto_low_time=source.hyperflash_rsto_low_time;
     hyperflash_ecc_space=source.hyperflash_ecc_space;
     hyperflash_ecc_register_read=source.hyperflash_ecc_register_read;
@@ -122,6 +128,10 @@ class hyperbus_transfer extends uvm_sequence_item;
        hyperflash_crc_result_read!=other.hyperflash_crc_result_read ||
        hyperflash_dpd_event!=other.hyperflash_dpd_event ||
        hyperflash_cold_por!=other.hyperflash_cold_por || hyperflash_rsto_low_time!=other.hyperflash_rsto_low_time ||
+       hyperflash_dcars_read!=other.hyperflash_dcars_read ||
+       hyperflash_dcars_phase_error!=other.hyperflash_dcars_phase_error ||
+       hyperflash_psc_to_rwds_min_ps!=other.hyperflash_psc_to_rwds_min_ps ||
+       hyperflash_psc_to_rwds_max_ps!=other.hyperflash_psc_to_rwds_max_ps ||
        hyperflash_ecc_space!=other.hyperflash_ecc_space ||
        hyperflash_ecc_register_read!=other.hyperflash_ecc_register_read ||
        hyperflash_nvcr_erase!=other.hyperflash_nvcr_erase ||
@@ -186,6 +196,10 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("hyperflash_crc_result_read",hyperflash_crc_result_read,1,UVM_BIN);
     recorder.record_field("hyperflash_dpd_event",hyperflash_dpd_event,3,UVM_DEC);
     recorder.record_field("hyperflash_cold_por",hyperflash_cold_por,1,UVM_BIN);
+    recorder.record_field("hyperflash_dcars_read",hyperflash_dcars_read,1,UVM_BIN);
+    recorder.record_field("hyperflash_dcars_phase_error",hyperflash_dcars_phase_error,1,UVM_BIN);
+    recorder.record_field("hyperflash_psc_to_rwds_min_ps",hyperflash_psc_to_rwds_min_ps,64,UVM_DEC);
+    recorder.record_field("hyperflash_psc_to_rwds_max_ps",hyperflash_psc_to_rwds_max_ps,64,UVM_DEC);
     recorder.record_field("hyperflash_rsto_low_time",hyperflash_rsto_low_time,64,UVM_TIME);
     recorder.record_field("hyperflash_ecc_space",hyperflash_ecc_space,3,UVM_DEC);
     recorder.record_field("hyperflash_ecc_register_read",hyperflash_ecc_register_read,1,UVM_BIN);
@@ -279,7 +293,10 @@ class hyperbus_monitor extends uvm_monitor;
     observed_hyperflash_active_cr=observed_hyperflash_nvcr;
     observed_hyperflash_config_timing=cfg.monitor_hyperflash_use_config_timing;
     flush_decoder();
-    fork watch_strobes(); join_none
+    fork
+      watch_strobes();
+      if(cfg.monitor_hyperflash_dcars) watch_hyperflash_psc();
+    join_none
     forever begin
       @(cfg.vif.mon);
       cycle_count++;
@@ -452,6 +469,41 @@ class hyperbus_monitor extends uvm_monitor;
     bit closed;
   endclass
   lane_sample captures[$];
+  realtime hyperflash_psc_edge_ns;
+  logic last_hyperflash_psc;
+  bit hyperflash_psc_pending,hyperflash_psc_pair_valid,hyperflash_phase_measured;
+
+  task watch_hyperflash_psc();
+    forever begin
+      @(cfg.vif.hyperflash_psc_in);
+      if(frame==null || !frame.hyperflash_dcars_read || cfg.vif.cs_n!==0 || cfg.vif.rst_n!==1) continue;
+      #0;
+      if(frame==null || !frame.hyperflash_dcars_read || cfg.vif.cs_n!==0 || cfg.vif.rst_n!==1) continue;
+      last_hyperflash_psc=cfg.vif.hyperflash_psc_in;
+      hyperflash_psc_edge_ns=$realtime;
+      hyperflash_psc_pending=1;
+      hyperflash_psc_pair_valid=!cfg.monitor_hyperflash_dcars_differential ||
+          (!$isunknown(last_hyperflash_psc) && cfg.vif.hyperflash_psc_n_in===!last_hyperflash_psc);
+    end
+  endtask
+
+  function void observe_dcars_strobe();
+    longint unsigned delay_ps;
+    if(!hyperflash_psc_pending || !hyperflash_psc_pair_valid ||
+       last_hyperflash_psc!==cfg.vif.rwds_in) begin
+      frame.hyperflash_dcars_phase_error=1;
+      hyperflash_psc_pending=0;
+      return;
+    end
+    hyperflash_psc_pending=0;
+    delay_ps=64'(($realtime-hyperflash_psc_edge_ns)*1000.0);
+    if(!hyperflash_phase_measured || delay_ps<frame.hyperflash_psc_to_rwds_min_ps)
+      frame.hyperflash_psc_to_rwds_min_ps=delay_ps;
+    if(!hyperflash_phase_measured || delay_ps>frame.hyperflash_psc_to_rwds_max_ps)
+      frame.hyperflash_psc_to_rwds_max_ps=delay_ps;
+    hyperflash_phase_measured=1;
+  endfunction
+
   task sample_octet(lane_sample entry);
     fork
       begin
@@ -483,6 +535,7 @@ class hyperbus_monitor extends uvm_monitor;
       if(cfg.vif.rwds_in!==(captures.size()%2==0)) begin
         frame.malformed=1; frame.reason="RWDS edge order"; continue;
       end
+      if(frame.hyperflash_dcars_read) observe_dcars_strobe();
       if(captures.size()) captures[$].closed=1;
       begin
         automatic lane_sample entry=new();
@@ -584,6 +637,9 @@ class hyperbus_monitor extends uvm_monitor;
     end
     if(frame.late_lanes || frame.unknown_lanes) begin
       frame.malformed=1; frame.reason="late or unknown DQ sample";
+    end
+    if(frame.hyperflash_dcars_phase_error) begin
+      frame.malformed=1; frame.reason="HyperFlash RWDS lacks a matching PSC edge";
     end
     pause_budget=frame.register_space?0:cfg.monitor_read_stall_budget_ck;
     if(cfg.monitor_hyperflash_sector_words && !frame.register_space && !observed_hyperflash_id.active &&
@@ -960,6 +1016,7 @@ class hyperbus_monitor extends uvm_monitor;
     end
     if(frame==null) begin
       frame=begin_transfer("access"); edges=0; payload_bytes=0; skip=0; data_ck_low=0;
+      hyperflash_psc_pending=0; hyperflash_phase_measured=0;
       if(cfg.monitor_hyperram64 && !cfg.monitor_hyperram128 && $realtime<wake_ready) begin
         frame.malformed=1; frame.reason="wake recovery";
       end
@@ -980,6 +1037,7 @@ class hyperbus_monitor extends uvm_monitor;
       if(edges==6) begin
         frame.write_en=!frame.ca[47]; frame.register_space=frame.ca[46];
         frame.timed_read=cfg.monitor_use_rwds && frame.ca[47]===1;
+        frame.hyperflash_dcars_read=cfg.monitor_hyperflash_dcars && frame.timed_read && !frame.register_space;
         frame.linear=frame.ca[45]; frame.address={frame.ca[44:16],frame.ca[2:0]};
         if(cfg.monitor_hyperflash_sector_words && (frame.register_space || frame.ca[15:3]!==0)) begin
           frame.malformed=1; frame.reason="Invalid HyperFlash CA";

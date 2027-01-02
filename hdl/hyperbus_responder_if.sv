@@ -7,6 +7,8 @@ package hyperbus_responder_pkg;
     bit needs_reply;
     bit deferred_write,rolled_back;
     bit hyperflash_ecc_rwds_stall;
+    bit hyperflash_dcars_read,hyperflash_dcars_error;
+    int unsigned hyperflash_dcars_beats=0,hyperflash_dcars_strobes=0;
     hyperflash_pkg::flash_dpd_event_t hyperflash_dpd_event=hyperflash_pkg::FLASH_DPD_NO_EVENT;
     bit rwds_initial_extra,rwds_schedule_used,refresh_busy_at_select;
     int unsigned refresh_row;
@@ -83,6 +85,9 @@ interface hyperbus_responder_if  (
     return rwds_schedule.size();
   endfunction
   realtime skew_ns=0.1;
+  wire hyperflash_psc_in,hyperflash_psc_n_in;
+  bit hyperflash_dcars_enabled,hyperflash_dcars_differential;
+  realtime hyperflash_psc_rwds_delay_ns=0.1;
   realtime active_clock_stop_threshold_ns=0.0;
   bit mapped=0,hybrid=0;
   int unsigned wrap_words=16;
@@ -273,6 +278,15 @@ interface hyperbus_responder_if  (
 
   function automatic void set_hyperflash_power_good(input bit power_good);
     hyperflash_power_good=power_good;
+  endfunction
+
+  function automatic bit configure_hyperflash_dcars(input bit enable,differential,
+      input realtime psc_to_rwds_ns);
+    if(running || !hyperflash || psc_to_rwds_ns<0.0) return 0;
+    hyperflash_dcars_enabled=enable;
+    hyperflash_dcars_differential=differential;
+    hyperflash_psc_rwds_delay_ns=psc_to_rwds_ns;
+    return 1;
   endfunction
 
   function automatic bit hyperflash_password_mode();
@@ -1381,6 +1395,8 @@ interface hyperbus_responder_if  (
     realtime data_ck_fall_ns;
     logic [15:0] staged[bit[31:0]];
     int unsigned staged_words;
+    bit dcars_pending,dcars_level;
+    realtime dcars_ck_edge;
     wait(cs_n===0); selected_at=$time; selected_ns=$realtime; q=new(); edge_count=0;
     if(hyperflash) begin
       hyperflash_dpd_phase=flash_dpd_phase_at(hyperflash_dpd_phase,hyperflash_dpd_deadline,selected_ns);
@@ -1487,6 +1503,7 @@ interface hyperbus_responder_if  (
           packet match;
           if(take_key({ca[46],q.address[31:0]},match)) r=match;
         end
+        q.hyperflash_dcars_read=hyperflash && hyperflash_dcars_enabled && !q.write;
         access_latency=(hyperram128 && q.address[22])?latency_of(reg_words[UPPER_DIE+CR0]):latency;
         if(hyperflash && hyperflash_use_config_timing && flash_config_latency(hyperflash_active_cr))
           access_latency=flash_config_latency(hyperflash_active_cr);
@@ -1691,15 +1708,24 @@ interface hyperbus_responder_if  (
             end
             else word_value=r.data[q.data.size()][15:0];
             for(int j=1;j>=0;j--) begin
-              @(ck); #(skew_ns); half_word=j[0];
-              if(j==1 && ecc_status_word) word_value=read_hyperflash_ecc(addr);
+              @(ck);
               if(j==1 && ecc_array_data && !ecc_seen.exists(ecc_base)) begin
                 observe_hyperflash_ecc(ecc_logical_base,ecc_unit,1);
                 ecc_seen[ecc_base]=1;
                 if(ecc_double && !hyperflash_active_cr[2]) q.hyperflash_ecc_rwds_stall=1;
               end
+              if(q.hyperflash_dcars_read && !q.hyperflash_ecc_rwds_stall) begin
+                if(dcars_pending) q.hyperflash_dcars_error=1;
+                q.hyperflash_dcars_beats++;
+                dcars_ck_edge=$realtime;
+                dcars_level=j[0];
+                dcars_pending=1;
+              end
+              #(skew_ns); half_word=j[0];
+              if(j==1 && ecc_status_word) word_value=read_hyperflash_ecc(addr);
               dq_out=word_value[8*j+:8];
-              rwds_out=q.hyperflash_ecc_rwds_stall?1'b0:!rwds_out;
+              if(q.hyperflash_ecc_rwds_stall) rwds_out=0;
+              else if(!q.hyperflash_dcars_read) rwds_out=!rwds_out;
             end
             q.data.push_back(word_value); q.side.push_back(addr);
           end
@@ -1709,6 +1735,10 @@ interface hyperbus_responder_if  (
       end
       forever begin
         @(ck); edge_count++;
+        if(dcars_pending && dcars_ck_edge<$realtime) begin
+          dcars_pending=0;
+          q.hyperflash_dcars_error=1;
+        end
         if(active_clock_stop_threshold_ns>0.0 && ca_done && !q.meta[1] &&
            64'(edge_count)>2*64'(q.delay_cycles)) begin
           if(ck===0) begin
@@ -1721,9 +1751,31 @@ interface hyperbus_responder_if  (
         end
         if(max_ck && 64'(edge_count)>2*64'(max_ck)) q.code[2]=1;
       end
+      begin
+        if(hyperflash && hyperflash_dcars_enabled) forever begin
+          @(hyperflash_psc_in);
+          if(!dcars_pending) continue;
+          #0;
+          if(!dcars_pending) continue;
+          dcars_pending=0;
+          if(hyperflash_psc_in!==dcars_level || $realtime<=dcars_ck_edge ||
+             (hyperflash_dcars_differential && hyperflash_psc_n_in!==!dcars_level)) begin
+            q.hyperflash_dcars_error=1;
+          end else fork
+            automatic bit level=dcars_level;
+            begin
+              #(hyperflash_psc_rwds_delay_ns);
+              rwds_out=level;
+              q.hyperflash_dcars_strobes++;
+            end
+          join_none
+        end
+        wait(1'b0);
+      end
       @(posedge cs_n);
     join_any
     disable fork;
+    if(q.hyperflash_dcars_beats!=q.hyperflash_dcars_strobes) q.hyperflash_dcars_error=1;
     q.count=q.data.size();
     refresh_idle_since_ns=$realtime;
     if(max_cs && $time-selected_at>max_cs) q.code[2]=1;

@@ -7,6 +7,13 @@ bit use_lane_delays;
 int unsigned read_stall_budget_ck=0;
 int unsigned clock_stop_after_words=0,clock_stop_ticks=0;
 
+function automatic bit configure_hyperflash_dcars(input bit enable,input realtime phase_ns=0.0);
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || phase_ns<0.0) return 0;
+  hyperflash_dcars_enabled=enable;
+  hyperflash_psc_phase_ns=phase_ns;
+  return 1;
+endfunction
+
 function automatic bit configure_active_clock_stop(input int unsigned after_words,hold_ticks);
   if(cs_n!==1 || $isunknown({after_words,hold_ticks}) || ((after_words==0)!=(hold_ticks==0))) return 0;
   clock_stop_after_words=after_words;
@@ -58,6 +65,7 @@ task automatic transfer_segment(
   int cycles;
   int received;
   int unsigned stall_ck,stop_after,stop_ticks;
+  realtime reference_edge,reference_period;
   cmd={ca_hi[15:0],ca_lo};
   stall_ck=(cmd[47] && !cmd[46])?read_stall_budget_ck:0;
   if(cmd[47] && !cmd[46] && min_stall_ck>stall_ck) stall_ck=min_stall_ck;
@@ -65,13 +73,22 @@ task automatic transfer_segment(
   stop_ticks=clock_stop_ticks;
   foreach(delays[k]) if(delays[k]<0) begin status=1; return; end
   if(ca_hi>65535 || !words.size() || latency<3 || (masks.size() && masks.size()!=words.size())) begin status=1; return; end
+  if(hyperflash_dcars_enabled && cmd[47] && !cmd[46]) begin
+    tick(); reference_edge=$realtime;
+    tick(); reference_period=$realtime-reference_edge;
+    hyperflash_psc_active_phase_ns=hyperflash_psc_phase_ns>0.0 ?
+                                  hyperflash_psc_phase_ns : reference_period;
+    if(rst_n!==1 || hyperflash_psc_active_phase_ns<=0.0 ||
+       hyperflash_psc_active_phase_ns>=2.0*reference_period) begin status=1; return; end
+    hyperflash_psc_selected=1;
+  end
   cs_n=0; dq_oe=1; rwds_oe=0; tick();
   for(int i=5;i>=0;i--) begin
     dq_out=cmd[i*8+:8]; tick(); ck=!ck; tick();
     if(i==4) latency_sample=rwds_in;
   end
   if(adapt && variable_latency && $isunknown(latency_sample)) begin
-    cs_n=1; dq_oe=0; rwds_oe=0; tick(); status=4; return;
+    cs_n=1; dq_oe=0; rwds_oe=0; hyperflash_psc_selected=0; tick(); status=4; return;
   end
   extra=latency_sample===1;
   cycles=(!cmd[47] && (cmd[46] || flash_command))?0:latency*((variable_latency && !extra)?1:2)-3;
@@ -79,7 +96,7 @@ task automatic transfer_segment(
   used=words.size();
   if(max_ck && (adapt || stall_ck)) begin
     if(max_ck<=64'(initial_ck)+stall_ck) begin
-      cs_n=1; dq_oe=0; rwds_oe=0; tick(); used=0; status=1; return;
+      cs_n=1; dq_oe=0; rwds_oe=0; hyperflash_psc_selected=0; tick(); used=0; status=1; return;
     end
     if(used>max_ck-initial_ck-stall_ck) used=max_ck-initial_ck-stall_ck;
   end
@@ -152,7 +169,7 @@ task automatic transfer_segment(
     end join
     if(received!=used) status=3;
   end
-  cs_n=1; dq_oe=0; rwds_oe=0; tick();
+  cs_n=1; dq_oe=0; rwds_oe=0; hyperflash_psc_selected=0; tick();
   end
 endtask
 
