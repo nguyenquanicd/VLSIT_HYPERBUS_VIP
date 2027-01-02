@@ -108,7 +108,8 @@ package hyperflash_pkg;
   typedef enum {CMD_OTHER, CMD_INVALID, CMD_STATUS, CMD_CLEAR, CMD_RESET, CMD_WORD_DATA,
                 CMD_BUFFER_SETUP, CMD_BUFFER_DATA, CMD_BUFFER_START, CMD_BUFFER_ABORT,
                 CMD_SECTOR_ERASE, CMD_CHIP_ERASE, CMD_ERASE_SUSPEND, CMD_ERASE_RESUME,
-                CMD_PROGRAM_SUSPEND, CMD_PROGRAM_RESUME, CMD_BLANK_CHECK} flash_action_t;
+                CMD_PROGRAM_SUSPEND, CMD_PROGRAM_RESUME, CMD_BLANK_CHECK,
+                CMD_EVALUATE_ERASE_STATUS} flash_action_t;
   typedef struct packed {
     program_phase_t phase;
     bit aborted;
@@ -222,6 +223,7 @@ package hyperflash_pkg;
   localparam bit [15:0] SR_READY=16'h0080,SR_PROGRAM_FAIL=16'h0010,SR_BUFFER_ABORT=16'h0008;
   localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
   localparam bit [15:0] SR_PROTECTION_FAIL=16'h0002;
+  localparam bit [15:0] SR_ERASE_COMPLETE=16'h0001;
   localparam logic [15:0] ECC_VCR_RESET=16'h8ebb, FLASH_CR_RESERVED=16'h8008;
 
   function automatic int unsigned flash_config_latency(input logic [15:0] value);
@@ -611,9 +613,10 @@ package hyperflash_pkg;
       return CMD_INVALID;
     end
     if(operation_control(command)!=CMD_INVALID) return operation_control(command);
-    if(!id.active && !program_cfg.aborted && unlock_address && command===8'h33) begin
+    if(!id.active && !program_cfg.aborted && unlock_address &&
+       (command inside {8'h33,8'hd0})) begin
       id.unlock_step=0;
-      return CMD_BLANK_CHECK;
+      return command==8'h33 ? CMD_BLANK_CHECK : CMD_EVALUATE_ERASE_STATUS;
     end
     if(!id.active && !program_cfg.aborted && id.unlock_step==2) begin
       if(unlock_address && command===8'h80) begin

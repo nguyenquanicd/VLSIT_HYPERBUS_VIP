@@ -126,6 +126,26 @@ class hyperbus_hyperflash_blank_check_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_blank_check_cmd) hyperbus_hyperflash_blank_check_seq;
 
+class hyperbus_hyperflash_evaluate_erase_cmd extends hyperbus_service_item;
+  logic [31:0] p_sector_base=0;
+  logic p_completed;
+  logic [15:0] p_flash_status;
+  int unsigned p_read_latency=16,p_polls=1024;
+  `uvm_object_utils_begin(hyperbus_hyperflash_evaluate_erase_cmd)
+    `uvm_field_int(p_sector_base,UVM_DEFAULT)
+    `uvm_field_int(p_completed,UVM_DEFAULT)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_evaluate_erase_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_evaluate_erase_status(p_sector_base,p_read_latency,p_polls,
+                                       p_completed,p_flash_status,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_evaluate_erase_cmd) hyperbus_hyperflash_evaluate_erase_seq;
+
 class hyperbus_hyperflash_ecc_cmd extends hyperbus_service_item;
   logic [31:0] p_address=0,p_trap_address;
   logic [15:0] p_ecc_status,p_error_count;

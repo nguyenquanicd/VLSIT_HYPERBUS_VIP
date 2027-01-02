@@ -21,6 +21,7 @@ class hyperbus_transfer extends uvm_sequence_item;
   hyperflash_pkg::asp_space_t hyperflash_asp_space;
   bit hyperflash_password_payload,hyperflash_read_password_restricted;
   bit hyperflash_blank_check;
+  bit hyperflash_evaluate_erase_status,hyperflash_ees_status_read;
   hyperflash_pkg::ecc_space_t hyperflash_ecc_space;
   bit hyperflash_ecc_register_read;
   bit hyperflash_nvcr_erase;
@@ -56,6 +57,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     hyperflash_read_password_restricted=source.hyperflash_read_password_restricted;
     hyperflash_status_read=source.hyperflash_status_read;
     hyperflash_blank_check=source.hyperflash_blank_check;
+    hyperflash_evaluate_erase_status=source.hyperflash_evaluate_erase_status;
+    hyperflash_ees_status_read=source.hyperflash_ees_status_read;
     hyperflash_ecc_space=source.hyperflash_ecc_space;
     hyperflash_ecc_register_read=source.hyperflash_ecc_register_read;
     hyperflash_nvcr_erase=source.hyperflash_nvcr_erase;
@@ -101,6 +104,8 @@ class hyperbus_transfer extends uvm_sequence_item;
        hyperflash_read_password_restricted!=other.hyperflash_read_password_restricted ||
        hyperflash_status_read!=other.hyperflash_status_read ||
        hyperflash_blank_check!=other.hyperflash_blank_check ||
+       hyperflash_evaluate_erase_status!=other.hyperflash_evaluate_erase_status ||
+       hyperflash_ees_status_read!=other.hyperflash_ees_status_read ||
        hyperflash_ecc_space!=other.hyperflash_ecc_space ||
        hyperflash_ecc_register_read!=other.hyperflash_ecc_register_read ||
        hyperflash_nvcr_erase!=other.hyperflash_nvcr_erase ||
@@ -158,6 +163,8 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("hyperflash_read_password_restricted",hyperflash_read_password_restricted,1,UVM_BIN);
     recorder.record_field("hyperflash_status_read",hyperflash_status_read,1,UVM_BIN);
     recorder.record_field("hyperflash_blank_check",hyperflash_blank_check,1,UVM_BIN);
+    recorder.record_field("hyperflash_evaluate_erase_status",hyperflash_evaluate_erase_status,1,UVM_BIN);
+    recorder.record_field("hyperflash_ees_status_read",hyperflash_ees_status_read,1,UVM_BIN);
     recorder.record_field("hyperflash_ecc_space",hyperflash_ecc_space,3,UVM_DEC);
     recorder.record_field("hyperflash_ecc_register_read",hyperflash_ecc_register_read,1,UVM_BIN);
     recorder.record_field("hyperflash_nvcr_erase",hyperflash_nvcr_erase,1,UVM_BIN);
@@ -300,6 +307,7 @@ class hyperbus_monitor extends uvm_monitor;
   hyperflash_pkg::ecc_state_t observed_hyperflash_ecc;
   hyperflash_pkg::interrupt_access_t observed_hyperflash_interrupt;
   bit observed_hyperflash_status_pending;
+  bit observed_hyperflash_ees_pending;
   logic [15:0] observed_hyperflash_nvcr,observed_hyperflash_active_cr;
   bit observed_hyperflash_config_timing,observed_hyperflash_nvcr_updated;
   bit data_ck_low;
@@ -419,6 +427,7 @@ class hyperbus_monitor extends uvm_monitor;
     observed_hyperflash_ecc='0;
     observed_hyperflash_interrupt=hyperflash_pkg::IRQ_NONE;
     observed_hyperflash_status_pending=0;
+    observed_hyperflash_ees_pending=0;
   endfunction
 
   function void append_payload(logic [7:0] value,logic rwds_mask);
@@ -726,11 +735,21 @@ class hyperbus_monitor extends uvm_monitor;
               hyperflash_pkg::CMD_BLANK_CHECK: begin
                 frame.hyperflash_blank_check=1;
                 observed_hyperflash_status_pending=0;
+                observed_hyperflash_ees_pending=0;
+              end
+              hyperflash_pkg::CMD_EVALUATE_ERASE_STATUS: begin
+                frame.hyperflash_evaluate_erase_status=1;
+                observed_hyperflash_status_pending=0;
+                observed_hyperflash_ees_pending=1;
               end
               hyperflash_pkg::CMD_CLEAR,hyperflash_pkg::CMD_RESET: begin
                 observed_hyperflash_status_pending=0;
+                observed_hyperflash_ees_pending=0;
                 if(action==hyperflash_pkg::CMD_RESET) observed_hyperflash_asp='0;
               end
+              hyperflash_pkg::CMD_WORD_DATA,hyperflash_pkg::CMD_BUFFER_START,
+              hyperflash_pkg::CMD_SECTOR_ERASE,hyperflash_pkg::CMD_CHIP_ERASE:
+                observed_hyperflash_ees_pending=0;
               hyperflash_pkg::CMD_INVALID,hyperflash_pkg::CMD_BUFFER_ABORT: begin
                 observed_hyperflash_id.unlock_step=0;
                 if(!frame.malformed) frame.reason="Invalid HyperFlash command or program load";
@@ -743,8 +762,12 @@ class hyperbus_monitor extends uvm_monitor;
             observed_hyperflash_interrupt=hyperflash_pkg::IRQ_NONE;
           end else if(!frame.register_space && observed_hyperflash_status_pending) begin
             frame.hyperflash_status_read=1;
+            frame.hyperflash_ees_status_read=observed_hyperflash_ees_pending;
             observed_hyperflash_status_pending=0;
-            if(!frame.malformed && frame.words.size()) observe_hyperflash_asp_ready(frame.words[0][15:0]);
+            if(!frame.malformed && frame.words.size()) begin
+              if(frame.words[0][7]===1'b1) observed_hyperflash_ees_pending=0;
+              observe_hyperflash_asp_ready(frame.words[0][15:0]);
+            end
           end else if(!frame.register_space && frame.words.size()) begin
             frame.hyperflash_combined_protection_read=observed_hyperflash_protection.combined_read;
             observed_hyperflash_protection.combined_read=0;
