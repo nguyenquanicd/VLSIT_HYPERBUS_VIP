@@ -374,6 +374,45 @@ task automatic hyperflash_wait_asp_update(input int unsigned read_latency,polls,
   else if(!status && (flash_status & (SR_PROGRAM_FAIL | SR_PROTECTION_FAIL))) status=6;
 endtask
 
+task automatic hyperflash_deep_power_down(input bit enter,input int unsigned read_latency,polls,
+    output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] flash_status;
+  localparam bit [15:0] SUSPEND_MASK=SR_ERASE_SUSPEND | SR_PROGRAM_SUSPEND | SR_CRC_SUSPEND;
+  status=1;
+  if(rst_n!==1 || cs_n!==1 || ck!==0) return;
+  if(enter) begin
+    if($isunknown({read_latency,polls}) || read_latency<3 || !polls) return;
+    hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+    if($isunknown(flash_status & SUSPEND_MASK)) begin status=4; return; end
+    if(flash_status & SUSPEND_MASK) begin status=6; return; end
+    hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+    hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+    hyperflash_command(0,16'h00b9,status); if(status) return;
+  end
+  status=3;
+  fork begin
+    fork
+      begin
+        if(enter) #(FLASH_DPD_ENTRY_TIME);
+        else begin
+          idle();
+          tick();
+          cs_n=0;
+          #(FLASH_DPD_CS_MIN);
+          tick();
+          cs_n=1;
+          #(FLASH_DPD_EXIT_TIME);
+        end
+        status=0;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(rst_n!==1) begin idle(); status=3; end
+endtask
+
 task automatic hyperflash_crc_access(input hyperflash_pkg::crc_request_t request,
     input logic [31:0] first_word,last_word,input int unsigned read_latency,polls,
     output logic [31:0] result,output logic [15:0] flash_status,output int unsigned status);

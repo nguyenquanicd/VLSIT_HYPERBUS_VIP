@@ -24,6 +24,7 @@ class hyperbus_transfer extends uvm_sequence_item;
   bit hyperflash_evaluate_erase_status,hyperflash_ees_status_read;
   hyperflash_pkg::crc_action_t hyperflash_crc_command=hyperflash_pkg::CRC_NONE;
   bit hyperflash_crc_active,hyperflash_crc_result_read;
+  hyperflash_pkg::flash_dpd_event_t hyperflash_dpd_event=hyperflash_pkg::FLASH_DPD_NO_EVENT;
   hyperflash_pkg::ecc_space_t hyperflash_ecc_space;
   bit hyperflash_ecc_register_read;
   bit hyperflash_nvcr_erase;
@@ -64,6 +65,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     hyperflash_crc_command=source.hyperflash_crc_command;
     hyperflash_crc_active=source.hyperflash_crc_active;
     hyperflash_crc_result_read=source.hyperflash_crc_result_read;
+    hyperflash_dpd_event=source.hyperflash_dpd_event;
     hyperflash_ecc_space=source.hyperflash_ecc_space;
     hyperflash_ecc_register_read=source.hyperflash_ecc_register_read;
     hyperflash_nvcr_erase=source.hyperflash_nvcr_erase;
@@ -114,6 +116,7 @@ class hyperbus_transfer extends uvm_sequence_item;
        hyperflash_crc_command!=other.hyperflash_crc_command ||
        hyperflash_crc_active!=other.hyperflash_crc_active ||
        hyperflash_crc_result_read!=other.hyperflash_crc_result_read ||
+       hyperflash_dpd_event!=other.hyperflash_dpd_event ||
        hyperflash_ecc_space!=other.hyperflash_ecc_space ||
        hyperflash_ecc_register_read!=other.hyperflash_ecc_register_read ||
        hyperflash_nvcr_erase!=other.hyperflash_nvcr_erase ||
@@ -176,6 +179,7 @@ class hyperbus_transfer extends uvm_sequence_item;
     recorder.record_field("hyperflash_crc_command",hyperflash_crc_command,4,UVM_DEC);
     recorder.record_field("hyperflash_crc_active",hyperflash_crc_active,1,UVM_BIN);
     recorder.record_field("hyperflash_crc_result_read",hyperflash_crc_result_read,1,UVM_BIN);
+    recorder.record_field("hyperflash_dpd_event",hyperflash_dpd_event,3,UVM_DEC);
     recorder.record_field("hyperflash_ecc_space",hyperflash_ecc_space,3,UVM_DEC);
     recorder.record_field("hyperflash_ecc_register_read",hyperflash_ecc_register_read,1,UVM_BIN);
     recorder.record_field("hyperflash_nvcr_erase",hyperflash_nvcr_erase,1,UVM_BIN);
@@ -274,10 +278,13 @@ class hyperbus_monitor extends uvm_monitor;
       cycle_count++;
       if(cfg.vif.mon.rst_n!==1) begin
         if(!in_reset) begin
+          observed_dpd_reset_phase=hyperflash_pkg::flash_dpd_phase_at(
+              observed_dpd_phase,observed_dpd_deadline,$realtime);
+          observed_dpd_reset_begin=$realtime;
+          observed_dpd_reset_asserted=cfg.vif.mon.rst_n===0;
+          observed_dpd_select=0;
           terminate_partial(1);
-          observed_hyperflash_ppb_locked=observed_hyperflash_aspr[2:1]==2'b01;
-          observed_hyperflash_active_cr=observed_hyperflash_nvcr;
-          if(observed_hyperflash_nvcr_updated) observed_hyperflash_config_timing=1;
+          if(observed_dpd_reset_phase==hyperflash_pkg::FLASH_DPD_IDLE) restore_observed_hyperflash_boot();
           if(!observed_cr0[15] || ($realtime<wake_ready && !wake_hybrid_recovery))
             wake_ready=$realtime+150us;
           else if(observed_cr1[5] || $realtime<wake_ready)
@@ -285,6 +292,19 @@ class hyperbus_monitor extends uvm_monitor;
           reset_registers();
         end
         in_reset=1; continue;
+      end
+      if(in_reset && cfg.monitor_hyperflash_sector_words &&
+         observed_dpd_reset_phase!=hyperflash_pkg::FLASH_DPD_IDLE && observed_dpd_reset_asserted &&
+         $realtime-observed_dpd_reset_begin>=hyperflash_pkg::FLASH_RESET_PULSE_MIN) begin
+        transfer_t event_frame;
+        restore_observed_hyperflash_boot();
+        observed_dpd_phase=hyperflash_pkg::FLASH_DPD_RECOVERY;
+        observed_dpd_deadline=$realtime+hyperflash_pkg::flash_dpd_reset_recovery(
+            observed_dpd_reset_phase,$realtime-observed_dpd_reset_begin);
+        event_frame=begin_transfer("hyperflash_dpd_reset");
+        event_frame.started=observed_dpd_reset_begin;
+        event_frame.hyperflash_dpd_event=hyperflash_pkg::FLASH_DPD_RESET_WAKE;
+        publish(event_frame);
       end
       in_reset=0;
       if(cfg.decode_limit && active_items.size() &&
@@ -320,6 +340,10 @@ class hyperbus_monitor extends uvm_monitor;
   bit observed_hyperflash_status_pending;
   bit observed_hyperflash_ees_pending;
   bit observed_crc_active,observed_crc_suspended,observed_crc_selected;
+  hyperflash_pkg::flash_dpd_phase_t observed_dpd_phase=hyperflash_pkg::FLASH_DPD_IDLE;
+  hyperflash_pkg::flash_dpd_phase_t observed_dpd_reset_phase;
+  realtime observed_dpd_deadline,observed_dpd_reset_begin,observed_dpd_select_begin;
+  bit observed_dpd_reset_asserted,observed_dpd_select;
   logic [15:0] observed_hyperflash_nvcr,observed_hyperflash_active_cr;
   bit observed_hyperflash_config_timing,observed_hyperflash_nvcr_updated;
   bit data_ck_low;
@@ -330,6 +354,11 @@ class hyperbus_monitor extends uvm_monitor;
   function bit observed_boot_only();
     return observed_hyperflash_aspr[2:1]==2'b01 && !observed_hyperflash_aspr[5] &&
            observed_hyperflash_ppb_locked;
+  endfunction
+  function void restore_observed_hyperflash_boot();
+    observed_hyperflash_ppb_locked=observed_hyperflash_aspr[2:1]==2'b01;
+    observed_hyperflash_active_cr=observed_hyperflash_nvcr;
+    if(observed_hyperflash_nvcr_updated) observed_hyperflash_config_timing=1;
   endfunction
   function int unsigned observed_flash_latency();
     int unsigned configured_latency;
@@ -654,6 +683,35 @@ class hyperbus_monitor extends uvm_monitor;
     return 1;
   endfunction
 
+  function bit observe_hyperflash_dpd(input logic chip_select_n);
+    import hyperflash_pkg::*;
+    if(observed_dpd_select) begin
+      if(chip_select_n!==0) begin
+        transfer_t event_frame;
+        observed_dpd_select=0;
+        event_frame=begin_transfer("hyperflash_dpd_select");
+        event_frame.started=observed_dpd_select_begin;
+        if(chip_select_n===1 && observed_dpd_phase==FLASH_DPD_ASLEEP &&
+           $realtime-observed_dpd_select_begin>=FLASH_DPD_CS_MIN) begin
+          restore_observed_hyperflash_boot();
+          flush_decoder();
+          observed_dpd_phase=FLASH_DPD_RECOVERY;
+          observed_dpd_deadline=$realtime+FLASH_DPD_EXIT_TIME;
+          event_frame.hyperflash_dpd_event=FLASH_DPD_CS_WAKE;
+        end else event_frame.hyperflash_dpd_event=FLASH_DPD_IGNORED;
+        publish(event_frame);
+      end
+      return 1;
+    end
+    observed_dpd_phase=flash_dpd_phase_at(observed_dpd_phase,observed_dpd_deadline,$realtime);
+    if(observed_dpd_phase==FLASH_DPD_IDLE) return 0;
+    if(chip_select_n===0) begin
+      observed_dpd_select=1;
+      observed_dpd_select_begin=$realtime;
+    end
+    return 1;
+  endfunction
+
   function void decode_step(hyperbus_sample p);
 
     bit clock_edge,strobe,valid;
@@ -661,6 +719,7 @@ class hyperbus_monitor extends uvm_monitor;
     clock_edge=old_ck!==p.ck; old_ck=p.ck;
     strobe=!$isunknown({old_rwds,p.rwds_in}) && old_rwds!=p.rwds_in;
     old_rwds=p.rwds_in;
+    if(cfg.monitor_hyperflash_sector_words && observe_hyperflash_dpd(p.cs_n)) return;
     if(wait_for_cs_high) begin
       if(p.cs_n===1) wait_for_cs_high=0;
       return;
@@ -791,6 +850,16 @@ class hyperbus_monitor extends uvm_monitor;
                 frame.hyperflash_evaluate_erase_status=1;
                 observed_hyperflash_status_pending=0;
                 observed_hyperflash_ees_pending=1;
+              end
+              hyperflash_pkg::CMD_ENTER_DPD: begin
+                if(observed_hyperflash_status_pending || observed_boot_only()) begin
+                  frame.malformed=1;
+                  frame.reason="HyperFlash DPD entry requires standby array mode";
+                end else begin
+                  observed_dpd_phase=hyperflash_pkg::FLASH_DPD_ENTRY;
+                  observed_dpd_deadline=$realtime+hyperflash_pkg::FLASH_DPD_ENTRY_TIME;
+                  frame.hyperflash_dpd_event=hyperflash_pkg::FLASH_DPD_ACCEPT_ENTRY;
+                end
               end
               hyperflash_pkg::CMD_CLEAR,hyperflash_pkg::CMD_RESET: begin
                 observed_hyperflash_status_pending=0;

@@ -104,12 +104,13 @@ package hyperbus_memory_pkg;
 endpackage
 
 package hyperflash_pkg;
+  timeunit 1ns; timeprecision 1ps;
   typedef enum bit [2:0] {PROGRAM_IDLE, WORD_LOAD, BUFFER_COUNT, BUFFER_LOAD, BUFFER_CONFIRM} program_phase_t;
   typedef enum {CMD_OTHER, CMD_INVALID, CMD_STATUS, CMD_CLEAR, CMD_RESET, CMD_WORD_DATA,
                 CMD_BUFFER_SETUP, CMD_BUFFER_DATA, CMD_BUFFER_START, CMD_BUFFER_ABORT,
                 CMD_SECTOR_ERASE, CMD_CHIP_ERASE, CMD_ERASE_SUSPEND, CMD_ERASE_RESUME,
                 CMD_PROGRAM_SUSPEND, CMD_PROGRAM_RESUME, CMD_BLANK_CHECK,
-                CMD_EVALUATE_ERASE_STATUS} flash_action_t;
+                CMD_EVALUATE_ERASE_STATUS, CMD_ENTER_DPD} flash_action_t;
   typedef struct packed {
     program_phase_t phase;
     bit aborted;
@@ -147,6 +148,10 @@ package hyperflash_pkg;
                 CRC_CLEAR_SR, CRC_INVALID} crc_action_t;
   typedef enum {CRC_RUN, CRC_BEGIN, CRC_GET_RESULT, CRC_PAUSE,
                 CRC_CONTINUE, CRC_LEAVE} crc_request_t;
+  typedef enum bit [1:0] {FLASH_DPD_IDLE, FLASH_DPD_ENTRY, FLASH_DPD_ASLEEP,
+                          FLASH_DPD_RECOVERY} flash_dpd_phase_t;
+  typedef enum bit [2:0] {FLASH_DPD_NO_EVENT, FLASH_DPD_ACCEPT_ENTRY, FLASH_DPD_CS_WAKE,
+                          FLASH_DPD_IGNORED, FLASH_DPD_RESET_WAKE} flash_dpd_event_t;
   localparam bit [15:0] ASPR_RESET=16'hfeff, ASPR_WRITABLE=16'h2a26;
   typedef enum bit [1:0] {PROTECTION_ARRAY, PROTECTION_DYB, PROTECTION_PPB,
                           PROTECTION_PPB_LOCK} protection_space_t;
@@ -231,6 +236,27 @@ package hyperflash_pkg;
   localparam bit [15:0] SR_ERASE_COMPLETE=16'h0001;
   localparam bit [15:0] SR_CRC_SUSPEND=16'h0100;
   localparam bit [31:0] FLASH_CRC_POLYNOMIAL=32'h1edc6f41;
+  localparam time FLASH_DPD_ENTRY_TIME=10us, FLASH_DPD_EXIT_TIME=300us,
+                  FLASH_DPD_CS_MIN=25ns, FLASH_RESET_PULSE_MIN=200ns,
+                  FLASH_RESET_TO_ACCESS=30us, FLASH_RESET_HIGH_TO_CS=150ns;
+
+  function automatic flash_dpd_phase_t flash_dpd_phase_at(input flash_dpd_phase_t phase,
+      input realtime deadline,now);
+    if(now<deadline) return phase;
+    case(phase)
+      FLASH_DPD_ENTRY: return FLASH_DPD_ASLEEP;
+      FLASH_DPD_RECOVERY: return FLASH_DPD_IDLE;
+      default: return phase;
+    endcase
+  endfunction
+
+  function automatic realtime flash_dpd_reset_recovery(input flash_dpd_phase_t phase,
+      input realtime reset_low_ns);
+    realtime reset_remaining;
+    if(phase!=FLASH_DPD_ENTRY) return FLASH_DPD_EXIT_TIME;
+    reset_remaining=FLASH_RESET_TO_ACCESS-reset_low_ns;
+    return reset_remaining>FLASH_RESET_HIGH_TO_CS ? reset_remaining : FLASH_RESET_HIGH_TO_CS;
+  endfunction
   localparam logic [15:0] ECC_VCR_RESET=16'h8ebb, FLASH_CR_RESERVED=16'h8008;
 
   function automatic int unsigned flash_config_latency(input logic [15:0] value);
@@ -646,6 +672,10 @@ package hyperflash_pkg;
       return CMD_INVALID;
     end
     if(operation_control(command)!=CMD_INVALID) return operation_control(command);
+    if(!id.active && !program_cfg.aborted && id.unlock_step==2 && command===8'hb9) begin
+      id.unlock_step=0;
+      return CMD_ENTER_DPD;
+    end
     if(!id.active && !program_cfg.aborted && unlock_address &&
        (command inside {8'h33,8'hd0})) begin
       id.unlock_step=0;

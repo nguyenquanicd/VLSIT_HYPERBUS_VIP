@@ -7,6 +7,7 @@ package hyperbus_responder_pkg;
     bit needs_reply;
     bit deferred_write,rolled_back;
     bit hyperflash_ecc_rwds_stall;
+    hyperflash_pkg::flash_dpd_event_t hyperflash_dpd_event=hyperflash_pkg::FLASH_DPD_NO_EVENT;
     bit rwds_initial_extra,rwds_schedule_used,refresh_busy_at_select;
     int unsigned refresh_row;
     bit [1:0] refresh_busy_by_die;
@@ -108,6 +109,8 @@ interface hyperbus_responder_if  (
   logic [15:0] fill_value='1;
   bit hyperram64,hyperram128,deep_sleep,array_invalid,hybrid_recovery;
   bit hyperflash;
+  flash_dpd_phase_t hyperflash_dpd_phase=FLASH_DPD_IDLE;
+  realtime hyperflash_dpd_deadline;
   int unsigned hyperflash_sector_words;
   logic [15:0] hyperflash_id_image[$];
   hyperflash_pkg::id_cfi_state_t hyperflash_id;
@@ -187,7 +190,7 @@ interface hyperbus_responder_if  (
   logic [15:0] hyperflash_status_errors=0;
   logic [15:0] hyperflash_program_data[$];
 
-  assign hyperflash_int_n=(hyperflash && rst_n===1 && !hyperflash_icr[15] &&
+  assign hyperflash_int_n=(hyperflash && rst_n===1 && hyperflash_dpd_phase==FLASH_DPD_IDLE && !hyperflash_icr[15] &&
                           (|(IRQ_EVENT_MASK & ~hyperflash_icr & ~hyperflash_isr))) ? 1'b0 : 1'bz;
 
   function automatic void hyperflash_latch_interrupt(input bit [15:0] source_mask);
@@ -210,6 +213,8 @@ interface hyperbus_responder_if  (
     mapped=1; hyperflash=1;
     capacity_words=words;
     hyperflash_sector_words=sector_words;
+    hyperflash_dpd_phase=FLASH_DPD_IDLE;
+    hyperflash_dpd_deadline=0;
     hyperflash_id_image=id_cfi_image;
     hyperflash_id='0;
     hyperflash_ssr='0;
@@ -974,6 +979,15 @@ interface hyperbus_responder_if  (
           advance_hyperflash_operations();
         end
       end
+      CMD_ENTER_DPD: begin
+        if(hyperflash_erase_op.phase!=OP_IDLE || hyperflash_status_pending) q.code[5]=1;
+        else begin
+          hyperflash_status_pending=0;
+          hyperflash_dpd_phase=FLASH_DPD_ENTRY;
+          hyperflash_dpd_deadline=$realtime+FLASH_DPD_ENTRY_TIME;
+          q.hyperflash_dpd_event=FLASH_DPD_ACCEPT_ENTRY;
+        end
+      end
       CMD_BUFFER_DATA: hyperflash_program_data.push_back(q.data[0][15:0]);
       CMD_WORD_DATA,CMD_BUFFER_START: begin
         sector=hyperflash_sector_at(hyperflash_program_cfg.first_word);
@@ -1297,6 +1311,28 @@ interface hyperbus_responder_if  (
     dq_oe=0; rwds_oe=0; dq_out=0; rwds_out=0;
   endtask
 
+  function automatic void reset_hyperflash_volatile(input bit power_on);
+    hyperflash_id='0;
+    hyperflash_ssr='0;
+    hyperflash_program_cfg='0;
+    hyperflash_status_errors=0;
+    hyperflash_program_data.delete();
+    hyperflash_program_op.phase=OP_IDLE;
+    hyperflash_erase_op.phase=OP_IDLE;
+    hyperflash_blank_op.phase=OP_IDLE;
+    hyperflash_ees_op.phase=OP_IDLE;
+    hyperflash_embedded_error=0;
+    hyperflash_ppb_op.phase=OP_IDLE;
+    hyperflash_protection='0;
+    hyperflash_dyb.delete();
+    reset_hyperflash_asp();
+    reset_hyperflash_crc();
+    reset_hyperflash_ecc();
+    reset_hyperflash_config();
+    reset_hyperflash_interrupts(power_on);
+    hyperflash_status_pending=0;
+  endfunction
+
   task automatic respond();
     packet q,r;
     int unsigned edge_count;
@@ -1307,6 +1343,25 @@ interface hyperbus_responder_if  (
     logic [15:0] staged[bit[31:0]];
     int unsigned staged_words;
     wait(cs_n===0); selected_at=$time; selected_ns=$realtime; q=new(); edge_count=0;
+    if(hyperflash) begin
+      hyperflash_dpd_phase=flash_dpd_phase_at(hyperflash_dpd_phase,hyperflash_dpd_deadline,selected_ns);
+      if(hyperflash_dpd_phase!=FLASH_DPD_IDLE) begin
+        wait(cs_n!==0);
+        if(hyperflash_dpd_phase==FLASH_DPD_ASLEEP && cs_n===1 &&
+           $realtime-selected_ns>=FLASH_DPD_CS_MIN) begin
+          reset_hyperflash_volatile(1);
+          hyperflash_dpd_phase=FLASH_DPD_RECOVERY;
+          hyperflash_dpd_deadline=$realtime+FLASH_DPD_EXIT_TIME;
+          q.hyperflash_dpd_event=FLASH_DPD_CS_WAKE;
+          q.code[6]=1;
+        end else begin
+          q.hyperflash_dpd_event=FLASH_DPD_IGNORED;
+          q.code[7]=1;
+        end
+        notify_request(q);
+        return;
+      end
+    end
     if(hyperram64 && (deep_sleep || reg_words[CR1][5] || $realtime<ready_ns)) begin
       realtime low_start;
       low_start=$realtime;
@@ -1666,6 +1721,7 @@ interface hyperbus_responder_if  (
   endtask
 
   task automatic serve();
+    packet reset_event;
     if(running) $fatal(1,"Responder already active");
     if(capacity_words>64'h100000000 || ((commit_on_cs || memory_windows.size()) && !mapped))
       $fatal(1,"Invalid HyperBus storage policy");
@@ -1692,27 +1748,28 @@ interface hyperbus_responder_if  (
       join_any
       disable fork;
       idle();
+      reset_event=null;
       if(hyperflash) begin
+        flash_dpd_phase_t interrupted_phase;
+        realtime reset_started_at;
+        bit reset_asserted;
         advance_hyperflash_operations();
-        hyperflash_id='0;
-        hyperflash_ssr='0;
-        hyperflash_program_cfg='0;
-        hyperflash_status_errors=0;
-        hyperflash_program_data.delete();
-        hyperflash_program_op.phase=OP_IDLE;
-        hyperflash_erase_op.phase=OP_IDLE;
-        hyperflash_blank_op.phase=OP_IDLE;
-        hyperflash_ees_op.phase=OP_IDLE;
-        hyperflash_embedded_error=0;
-        hyperflash_ppb_op.phase=OP_IDLE;
-        hyperflash_protection='0;
-        hyperflash_dyb.delete();
-        reset_hyperflash_asp();
-        reset_hyperflash_crc();
-        reset_hyperflash_ecc();
-        reset_hyperflash_config();
-        reset_hyperflash_interrupts(0);
-        hyperflash_status_pending=0;
+        reset_started_at=$realtime;
+        interrupted_phase=flash_dpd_phase_at(hyperflash_dpd_phase,hyperflash_dpd_deadline,reset_started_at);
+        reset_asserted=rst_n===0;
+        if(interrupted_phase==FLASH_DPD_IDLE) reset_hyperflash_volatile(0);
+        else begin
+          wait(rst_n===1);
+          if(reset_asserted && $realtime-reset_started_at>=FLASH_RESET_PULSE_MIN) begin
+            reset_hyperflash_volatile(interrupted_phase!=FLASH_DPD_ENTRY);
+            hyperflash_dpd_phase=FLASH_DPD_RECOVERY;
+            hyperflash_dpd_deadline=$realtime+flash_dpd_reset_recovery(
+                interrupted_phase,$realtime-reset_started_at);
+            reset_event=new();
+            reset_event.hyperflash_dpd_event=FLASH_DPD_RESET_WAKE;
+            reset_event.code[6]=1;
+          end
+        end
       end
       if(hyperram64) begin
         time recovery;
@@ -1727,6 +1784,7 @@ interface hyperbus_responder_if  (
       end
       reset_epoch++;
       if(flush_on_reset) discard_queued();
+      if(reset_event!=null) notify_request(reset_event);
     end
   endtask
 
