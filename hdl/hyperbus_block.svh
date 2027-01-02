@@ -374,6 +374,69 @@ task automatic hyperflash_wait_asp_update(input int unsigned read_latency,polls,
   else if(!status && (flash_status & (SR_PROGRAM_FAIL | SR_PROTECTION_FAIL))) status=6;
 endtask
 
+task automatic hyperflash_crc_access(input hyperflash_pkg::crc_request_t request,
+    input logic [31:0] first_word,last_word,input int unsigned read_latency,polls,
+    output logic [31:0] result,output logic [15:0] flash_status,output int unsigned status);
+  import hyperflash_pkg::*;
+  logic [15:0] low_word,high_word;
+  int unsigned exit_status;
+  status=1; result='x; flash_status='x;
+  if(rst_n!==1 || cs_n!==1 || ck!==0 || $isunknown({read_latency,polls}) ||
+     read_latency<3 || !polls) return;
+  if(request inside {CRC_RUN,CRC_BEGIN}) begin
+    if($isunknown({first_word,last_word}) || 64'(last_word)<64'(first_word)+2) return;
+    hyperflash_wait_ready(read_latency,polls,flash_status,status); if(status) return;
+    if($isunknown(flash_status & (SR_PROGRAM_SUSPEND | SR_ERASE_SUSPEND | SR_CRC_SUSPEND)))
+      begin status=4; return; end
+    if(flash_status & (SR_PROGRAM_SUSPEND | SR_ERASE_SUSPEND | SR_CRC_SUSPEND))
+      begin status=6; return; end
+    hyperflash_command(UNLOCK_FIRST,16'h00aa,status); if(status) return;
+    hyperflash_command(UNLOCK_SECOND,16'h0055,status); if(status) return;
+    hyperflash_command(UNLOCK_FIRST,16'h0078,status); if(status) return;
+    hyperflash_command(first_word,16'h00c3,status);
+    if(!status) hyperflash_command(last_word,16'h003c,status);
+    if(request==CRC_BEGIN && !status) return;
+  end
+  case(request)
+    CRC_RUN,CRC_GET_RESULT: begin
+      if(request==CRC_GET_RESULT || !status) begin
+        hyperflash_wait_ready(read_latency,polls,flash_status,status);
+        if(!status && $isunknown(flash_status & (SR_BUFFER_ABORT | SR_CRC_SUSPEND))) status=4;
+        else if(!status && (flash_status & (SR_BUFFER_ABORT | SR_CRC_SUSPEND))) status=6;
+        if(!status) hyperflash_command(0,16'h0060,status);
+        if(!status) hyperflash_read_word(0,read_latency,low_word,status);
+        if(!status) hyperflash_command(0,16'h0060,status);
+        if(!status) hyperflash_read_word(1,read_latency,high_word,status);
+        if(!status && $isunknown({high_word,low_word})) status=4;
+        if(!status) result={high_word,low_word};
+      end
+      if(request==CRC_GET_RESULT) return;
+    end
+    CRC_PAUSE: begin
+      hyperflash_command(0,16'h00c0,status); if(status) return;
+      hyperflash_wait_ready(read_latency,polls,flash_status,status);
+      if(!status && $isunknown(flash_status[8])) status=4;
+      else if(!status && !flash_status[8]) status=6;
+      return;
+    end
+    CRC_CONTINUE: begin
+      hyperflash_read_status(read_latency,flash_status,status); if(status) return;
+      if($isunknown(flash_status & (SR_READY | SR_CRC_SUSPEND))) begin status=4; return; end
+      if(!flash_status[7] || !flash_status[8]) begin status=6; return; end
+      hyperflash_command(0,16'h00c1,status); if(status) return;
+      hyperflash_read_status(read_latency,flash_status,status);
+      if(!status && $isunknown(flash_status & (SR_READY | SR_CRC_SUSPEND))) status=4;
+      else if(!status && flash_status[7] && flash_status[8]) status=6;
+      return;
+    end
+    CRC_LEAVE: begin hyperflash_command(0,16'h00f0,status); return; end
+    CRC_BEGIN: ;
+    default: return;
+  endcase
+  hyperflash_command(0,16'h00f0,exit_status);
+  if(!status) status=exit_status;
+endtask
+
 task automatic hyperflash_read_ecc(input logic [31:0] address,input int unsigned read_latency,polls,
     input bit read_counter,clear_counter,output logic [15:0] ecc_status,error_count,
     output logic [31:0] trap_address,output int unsigned status);

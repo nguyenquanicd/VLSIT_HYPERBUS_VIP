@@ -296,6 +296,29 @@ class hyperbus_hyperflash_asp_cmd extends hyperbus_service_item;
 endclass
 typedef hyperbus_service_seq #(hyperbus_hyperflash_asp_cmd) hyperbus_hyperflash_asp_seq;
 
+class hyperbus_hyperflash_crc_cmd extends hyperbus_service_item;
+  typedef hyperflash_pkg::crc_request_t request_t;
+  request_t p_request=hyperflash_pkg::CRC_RUN;
+  logic [31:0] p_first_word=0,p_last_word=2,p_crc;
+  logic [15:0] p_flash_status;
+  int unsigned p_read_latency=16,p_polls=4096;
+  `uvm_object_utils_begin(hyperbus_hyperflash_crc_cmd)
+    `uvm_field_enum(request_t,p_request,UVM_DEFAULT)
+    `uvm_field_int(p_first_word,UVM_DEFAULT)
+    `uvm_field_int(p_last_word,UVM_DEFAULT)
+    `uvm_field_int(p_crc,UVM_DEFAULT)
+    `uvm_field_int(p_flash_status,UVM_DEFAULT)
+    `uvm_field_int(p_read_latency,UVM_DEFAULT)
+    `uvm_field_int(p_polls,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="hyperbus_hyperflash_crc_cmd"); super.new(name); endfunction
+  virtual task execute(virtual hyperbus_if bus);
+    bus.hyperflash_crc_access(p_request,p_first_word,p_last_word,p_read_latency,p_polls,
+                              p_crc,p_flash_status,status);
+  endtask
+endclass
+typedef hyperbus_service_seq #(hyperbus_hyperflash_crc_cmd) hyperbus_hyperflash_crc_seq;
+
 class hyperbus_hyperflash_suspend_resume_cmd extends hyperbus_service_item;
   logic [15:0] p_flash_status;
   bit p_erase_operation,p_suspend_request=1;

@@ -142,6 +142,11 @@ package hyperflash_pkg;
                 ASP_READ_SR, ASP_CLEAR_SR} asp_action_t;
   typedef enum {READ_ASPR, PROGRAM_ASPR, READ_PASSWORD, PROGRAM_PASSWORD,
                 UNLOCK_PASSWORD} asp_request_t;
+  typedef enum {CRC_NONE, CRC_ENTER, CRC_LOAD_START, CRC_LOAD_END, CRC_SUSPEND,
+                CRC_RESUME, CRC_SELECT_RESULT, CRC_EXIT, CRC_READ_SR,
+                CRC_CLEAR_SR, CRC_INVALID} crc_action_t;
+  typedef enum {CRC_RUN, CRC_BEGIN, CRC_GET_RESULT, CRC_PAUSE,
+                CRC_CONTINUE, CRC_LEAVE} crc_request_t;
   localparam bit [15:0] ASPR_RESET=16'hfeff, ASPR_WRITABLE=16'h2a26;
   typedef enum bit [1:0] {PROTECTION_ARRAY, PROTECTION_DYB, PROTECTION_PPB,
                           PROTECTION_PPB_LOCK} protection_space_t;
@@ -224,6 +229,8 @@ package hyperflash_pkg;
   localparam bit [15:0] SR_ERASE_SUSPEND=16'h0040,SR_ERASE_FAIL=16'h0020,SR_PROGRAM_SUSPEND=16'h0004;
   localparam bit [15:0] SR_PROTECTION_FAIL=16'h0002;
   localparam bit [15:0] SR_ERASE_COMPLETE=16'h0001;
+  localparam bit [15:0] SR_CRC_SUSPEND=16'h0100;
+  localparam bit [31:0] FLASH_CRC_POLYNOMIAL=32'h1edc6f41;
   localparam logic [15:0] ECC_VCR_RESET=16'h8ebb, FLASH_CR_RESERVED=16'h8008;
 
   function automatic int unsigned flash_config_latency(input logic [15:0] value);
@@ -256,6 +263,32 @@ package hyperflash_pkg;
   function automatic bit valid_flash_config(input logic [15:0] value);
     return !$isunknown(value) && (value & FLASH_CR_RESERVED)==FLASH_CR_RESERVED &&
            flash_config_latency(value)!=0 && flash_config_wrap(value)!=0;
+  endfunction
+
+  function automatic bit enter_flash_crc(ref id_cfi_state_t id,input program_state_t program_cfg,
+      input bit [31:0] address,const ref logic [31:0] words[$]);
+    if(id.active || id.unlock_step!=2 || program_cfg.phase!=PROGRAM_IDLE ||
+       program_cfg.aborted || program_cfg.erase_step || words.size()!=1 ||
+       address[10:0]!=UNLOCK_FIRST[10:0] || words[0][7:0]!==8'h78) return 0;
+    id.unlock_step=0;
+    return 1;
+  endfunction
+
+  function automatic crc_action_t decode_flash_crc_command(input bit [31:0] address,
+      const ref logic [31:0] words[$]);
+    if(words.size()!=1) return CRC_INVALID;
+    case(words[0][7:0])
+      8'hc3: return CRC_LOAD_START;
+      8'h3c: return CRC_LOAD_END;
+      8'hc0: return CRC_SUSPEND;
+      8'hc1: return CRC_RESUME;
+      8'h60: return CRC_SELECT_RESULT;
+      8'hf0: return CRC_EXIT;
+      8'h70: if(address[10:0]==UNLOCK_FIRST[10:0]) return CRC_READ_SR;
+      8'h71: if(address[10:0]==UNLOCK_FIRST[10:0]) return CRC_CLEAR_SR;
+      default: ;
+    endcase
+    return CRC_INVALID;
   endfunction
 
   function automatic asp_action_t decode_asp_command(ref asp_state_t asp,ref id_cfi_state_t id,
